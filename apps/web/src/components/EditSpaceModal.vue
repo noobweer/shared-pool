@@ -170,13 +170,13 @@ async function confirmDelete() {
             <span class="mb-1.5 block text-[12px] font-medium text-[var(--fg-secondary)]">
               Icon
             </span>
-            <div class="flex flex-wrap gap-1.5">
+            <div class="grid grid-cols-8 gap-1.5">
               <button
                 v-for="ic in iconOptions"
                 :key="ic"
                 type="button"
                 :aria-label="ic"
-                class="pressable flex size-9 cursor-pointer items-center justify-center rounded-lg"
+                class="pressable flex aspect-square w-full cursor-pointer items-center justify-center rounded-lg"
                 :class="
                   icon === ic
                     ? 'sp-active-pill'

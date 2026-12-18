@@ -76,7 +76,7 @@ async function submit() {
       />
       <DialogContent
         tabindex="-1"
-        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-24px)] max-w-[360px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5 focus:outline-none"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-24px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5 focus:outline-none"
         @open-auto-focus="onOpenAutoFocus"
       >
         <div class="mb-4 flex items-center justify-between">
@@ -107,14 +107,16 @@ async function submit() {
           </div>
 
           <div>
-            <label class="mb-1.5 block text-[11px] font-medium text-[var(--fg-muted)]">Icon</label>
-            <div class="flex flex-wrap gap-1.5">
+            <span class="mb-1.5 block text-[12px] font-medium text-[var(--fg-secondary)]">
+              Icon
+            </span>
+            <div class="grid grid-cols-8 gap-1.5">
               <button
                 v-for="ic in iconOptions"
                 :key="ic"
                 type="button"
                 :aria-label="ic"
-                class="pressable flex size-9 cursor-pointer items-center justify-center rounded-lg"
+                class="pressable flex aspect-square w-full cursor-pointer items-center justify-center rounded-lg"
                 :class="
                   icon === ic
                     ? 'sp-active-pill'
@@ -127,11 +129,11 @@ async function submit() {
             </div>
           </div>
 
-          <div class="flex justify-end">
+          <div class="flex justify-end pt-1">
             <button
               type="submit"
               :disabled="loading"
-              class="pressable sp-active-pill h-8 cursor-pointer rounded-lg px-4 text-[12.5px] font-medium"
+              class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium disabled:opacity-50"
             >
               {{ loading ? 'Creating…' : 'Create space' }}
             </button>

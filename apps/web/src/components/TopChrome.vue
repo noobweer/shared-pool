@@ -115,10 +115,10 @@ function switchView(mode: 'list' | 'canvas') {
                   </button>
                 </li>
 
-                <li v-for="sp in spaces" :key="sp.id" class="group/sp flex items-center gap-0.5">
+                <li v-for="sp in spaces" :key="sp.id" class="group/sp relative">
                   <button
                     type="button"
-                    class="pressable flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
+                    class="pressable flex h-9 w-full cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
                     :class="
                       app.activeSpaceId === sp.id
                         ? 'bg-[var(--bg-subtle)] font-medium text-[var(--fg-primary)]'
@@ -134,7 +134,13 @@ function switchView(mode: 'list' | 'canvas') {
                       />
                       <span class="truncate">{{ sp.name }}</span>
                     </span>
-                    <span class="font-mono text-[12px] text-[var(--fg-muted)] tabular-nums">
+                    <span
+                      class="font-mono text-[12px] text-[var(--fg-muted)] tabular-nums transition-opacity duration-120"
+                      :class="
+                        !sp.is_inbox &&
+                        'group-hover/sp:opacity-0 group-focus-within/sp:opacity-0 [@media(hover:none)]:mr-7'
+                      "
+                    >
                       {{ sp.item_count }}
                     </span>
                   </button>
@@ -143,8 +149,8 @@ function switchView(mode: 'list' | 'canvas') {
                     v-if="!sp.is_inbox"
                     type="button"
                     :aria-label="`Edit or delete ${sp.name}`"
-                    class="sp-sec-actions pressable flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--fg-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] group-hover/sp:opacity-100 focus-visible:opacity-100"
-                    @click="
+                    class="sp-sec-actions pressable absolute top-1/2 right-1 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[var(--fg-muted)] opacity-0 transition-opacity duration-120 hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)] group-hover/sp:opacity-100 group-focus-within/sp:opacity-100 focus-visible:opacity-100"
+                    @click.stop="
                       spacePopoverOpen = false;
                       app.editingSpaceId = sp.id
                     "
