@@ -25,6 +25,7 @@ const emit = defineEmits<{
 const queryClient = useQueryClient()
 const onlyUnplaced = ref(true)
 const loading = ref(false)
+const loadError = ref(false)
 const applying = ref(false)
 const plan = ref<AutoOrganizePlan | null>(null)
 const hasUnplaced = computed(() => props.items.some((i) => !i.canvas_placed))
@@ -33,6 +34,7 @@ let suppressModeWatch = false
 async function generatePlan() {
   if (!props.spaceId || props.spaceId === 'all') return
   loading.value = true
+  loadError.value = false
   plan.value = null
   try {
     const { data, error } = await api.POST('/api/v1/spaces/{space_id}/auto-organize', {
@@ -40,10 +42,14 @@ async function generatePlan() {
       body: { only_unplaced: onlyUnplaced.value },
     })
     if (error || !data) {
+      loadError.value = true
       toast.error('Could not build layout plan')
       return
     }
     plan.value = data.plan
+  } catch {
+    loadError.value = true
+    toast.error('Network error building layout plan')
   } finally {
     loading.value = false
   }
@@ -120,9 +126,13 @@ async function applyPlan() {
           for (const secId of createdSectionIDs) {
             await api.DELETE('/api/v1/sections/{id}', { params: { path: { id: secId } } })
           }
-          await api.POST('/api/v1/canvas/batch', {
+          const { error: undoErr } = await api.POST('/api/v1/canvas/batch', {
             body: { items: prevItems, sections: prevSections },
           })
+          if (undoErr) {
+            toast.error('Could not restore previous layout')
+            return
+          }
           queryClient.invalidateQueries({ queryKey: ['items'] })
           queryClient.invalidateQueries({ queryKey: ['canvas-items'] })
           queryClient.invalidateQueries({ queryKey: ['sections'] })
@@ -182,6 +192,22 @@ async function applyPlan() {
             <div class="h-14 animate-pulse rounded-xl bg-[var(--bg-subtle)]" />
           </div>
 
+          <div v-else-if="loadError" class="flex flex-col items-center py-8 text-center">
+            <p class="text-[13.5px] font-medium text-[var(--fg-primary)]">
+              Could not build layout plan
+            </p>
+            <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)]">
+              Check your connection or try again in a moment.
+            </p>
+            <button
+              type="button"
+              class="pressable mt-4 h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)]"
+              @click="generatePlan"
+            >
+              Try again
+            </button>
+          </div>
+
           <div
             v-else-if="onlyUnplaced && !hasUnplaced && items.length > 0"
             class="flex flex-col items-center py-6 text-center"
@@ -218,6 +244,12 @@ async function applyPlan() {
               <ul class="mt-2 space-y-1 text-[12.5px] text-[var(--fg-secondary)]">
                 <li v-for="id in (sec.item_ids ?? []).slice(0, 6)" :key="id" class="truncate">
                   · {{ itemTitle(id) }}
+                </li>
+                <li
+                  v-if="(sec.item_ids?.length ?? 0) > 6"
+                  class="text-[11.5px] text-[var(--fg-muted)]"
+                >
+                  + {{ (sec.item_ids?.length ?? 0) - 6 }} more
                 </li>
               </ul>
             </div>

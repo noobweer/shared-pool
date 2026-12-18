@@ -43,6 +43,12 @@
         </button>
       </header>
 
+      <!-- Loading View -->
+      <section id="loading-view" class="loading-box" aria-live="polite">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Connecting…</span>
+      </section>
+
       <!-- Settings View -->
       <section id="settings-view" class="panel" hidden>
         <form id="settings-form" class="panel">
@@ -94,9 +100,12 @@
 
           <button id="save-btn" type="submit" class="primary-btn pressable">Save tab</button>
 
-          <div id="result-box" class="result" hidden>
+          <div id="result-box" class="result" role="status" aria-live="polite" hidden>
             <span id="result-text" class="result-text"></span>
-            <button id="copy-ref" type="button" class="chip-btn pressable" hidden>Copy tag</button>
+            <div class="result-actions">
+              <button id="force-save" type="button" class="chip-btn pressable" hidden>Save copy</button>
+              <button id="copy-ref" type="button" class="chip-btn pressable" hidden>Copy tag</button>
+            </div>
           </div>
         </form>
       </section>

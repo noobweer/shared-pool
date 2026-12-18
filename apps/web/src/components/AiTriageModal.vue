@@ -20,6 +20,7 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
+const loadError = ref(false)
 const applying = ref(false)
 const mode = ref('')
 const suggestions = ref<TriageSuggestion[]>([])
@@ -29,10 +30,12 @@ const destinationSpaces = computed(() => props.spaces.filter((s) => !s.is_inbox)
 
 async function loadTriage() {
   loading.value = true
+  loadError.value = false
   suggestions.value = []
   try {
     const { data, error } = await api.POST('/api/v1/ai/triage-inbox')
     if (error || !data) {
+      loadError.value = true
       toast.error('Failed to analyze Inbox')
       return
     }
@@ -41,6 +44,9 @@ async function loadTriage() {
     for (const s of suggestions.value) {
       overrides[s.item_id] = s.target_space_id
     }
+  } catch {
+    loadError.value = true
+    toast.error('Network error analyzing Inbox')
   } finally {
     loading.value = false
   }
@@ -79,7 +85,7 @@ async function applyAll() {
         ? {
             label: 'Undo',
             onClick: async () => {
-              await api.POST('/api/v1/ai/apply-triage', {
+              const { error: undoErr } = await api.POST('/api/v1/ai/apply-triage', {
                 body: {
                   moves: moves.map((m) => ({
                     item_id: m.item_id,
@@ -87,6 +93,10 @@ async function applyAll() {
                   })),
                 },
               })
+              if (undoErr) {
+                toast.error('Failed to restore items to Inbox')
+                return
+              }
               emit('applied')
               toast.success('Returned items to Inbox')
             },
@@ -135,6 +145,22 @@ async function applyAll() {
             <div class="h-14 animate-pulse rounded-xl bg-[var(--bg-subtle)]" />
           </div>
 
+          <div v-else-if="loadError" class="flex flex-col items-center py-8 text-center">
+            <p class="text-[13.5px] font-medium text-[var(--fg-primary)]">
+              Could not analyze Inbox
+            </p>
+            <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)]">
+              Check your connection or try again in a moment.
+            </p>
+            <button
+              type="button"
+              class="pressable mt-4 h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)]"
+              @click="loadTriage"
+            >
+              Try again
+            </button>
+          </div>
+
           <div v-else-if="suggestions.length > 0" class="space-y-2.5">
             <div
               v-for="s in suggestions"
@@ -149,6 +175,7 @@ async function applyAll() {
               </div>
               <div class="w-full shrink-0 sm:w-44">
                 <SpaceSelect
+                  :aria-label="`Destination space for ${s.item_title}`"
                   :model-value="overrides[s.item_id] || s.target_space_id"
                   :spaces="destinationSpaces"
                   @update:model-value="overrides[s.item_id] = $event"

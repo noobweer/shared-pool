@@ -37,6 +37,7 @@
   --brand-mark: light-dark(#292524, #d6d3d1);
   --accent-tint: light-dark(rgba(0, 112, 204, 0.09), rgba(88, 166, 255, 0.15));
   --danger: light-dark(#dc2626, #f87171);
+  --danger-solid: #dc2626;
   --danger-tint: light-dark(rgba(220, 38, 38, 0.1), rgba(248, 113, 113, 0.16));
 
   /* Soft elevation — borderless tonal cards, hairline only on floating overlays */
@@ -110,13 +111,14 @@
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
   }
+}
 
-  @media (pointer: coarse) {
-    input,
-    textarea,
-    select {
-      font-size: 16px;
-    }
+/* Unlayered so it overrides Tailwind text-[13px] utilities and prevents iOS Safari auto-zoom */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em);
   }
 }
 
@@ -223,9 +225,16 @@
   background-color: var(--bg-active-pill);
   color: var(--fg-inverse);
   transform-origin: var(--reka-tooltip-content-transform-origin, center);
+  opacity: 1;
+  transform: scale(1);
   transition:
     transform 125ms var(--ease-out),
     opacity 125ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96);
+  }
 }
 
 .sp-tooltip[data-state='delayed-open'] {
@@ -384,5 +393,10 @@
   .sp-lightbox-enter-from .sp-lightbox-stage,
   .sp-lightbox-leave-to .sp-lightbox-stage {
     transform: none !important;
+  }
+
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
   }
 }

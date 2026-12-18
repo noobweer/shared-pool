@@ -74,12 +74,28 @@ onBeforeUnmount(() => {
 })
 
 function pickFile(file: File | undefined) {
-  if (!file || !file.type.startsWith('image/')) return
+  if (!file) return
+  if (!file.type.startsWith('image/')) {
+    toast.error('Please select an image file (PNG, JPG, WebP, GIF)')
+    return
+  }
   selectedFile.value = file
   if (previewSrc.value) URL.revokeObjectURL(previewSrc.value)
   previewSrc.value = URL.createObjectURL(file)
   tab.value = 'image'
 }
+
+function onModalPaste(e: ClipboardEvent) {
+  const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
+  if (files.length > 0 && files[0]) {
+    e.preventDefault()
+    pickFile(files[0])
+  }
+}
+
+watch(url, () => {
+  duplicateItem.value = null
+})
 
 function onFileInput(e: Event) {
   const input = e.target as HTMLInputElement
@@ -140,6 +156,8 @@ async function submit(force = false) {
     emit('created', data.item)
     emit('update:open', false)
     toast.success(`Saved to ${data.item.space_name || 'pool'}`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Failed to save reference')
   } finally {
     loading.value = false
   }
@@ -154,8 +172,9 @@ async function submit(force = false) {
       />
       <DialogContent
         tabindex="-1"
-        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-24px)] max-w-[460px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5 focus:outline-none"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] max-h-[90dvh] w-[calc(100vw-24px)] max-w-[460px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-2xl p-5 focus:outline-none"
         @open-auto-focus="onOpenAutoFocus"
+        @paste="onModalPaste"
       >
         <div class="mb-4 flex items-center justify-between">
           <div class="flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] p-1">
@@ -216,7 +235,7 @@ async function submit(force = false) {
               class="mb-3 max-h-44 rounded-lg object-contain"
             />
             <label
-              class="pressable cursor-pointer rounded-xl bg-[var(--bg-surface)] px-4 py-2 text-[13px] font-medium shadow-[var(--shadow-card)]"
+              class="pressable cursor-pointer rounded-xl bg-[var(--bg-surface)] px-4 py-2 text-[13px] font-medium shadow-[var(--shadow-card)] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus-ring)]"
             >
               {{ selectedFile ? selectedFile.name : 'Choose or drop an image' }}
               <input type="file" accept="image/*" class="sr-only" @change="onFileInput" />
@@ -236,7 +255,8 @@ async function submit(force = false) {
             <div class="mt-2.5 flex items-center gap-2">
               <button
                 type="button"
-                class="pressable sp-active-pill h-8 cursor-pointer rounded-lg px-3 text-[12.5px] font-medium"
+                :disabled="loading"
+                class="pressable sp-active-pill h-8 cursor-pointer rounded-lg px-3 text-[12.5px] font-medium disabled:opacity-50"
                 @click="
                   emit('openExisting', duplicateItem);
                   emit('update:open', false)
@@ -246,7 +266,8 @@ async function submit(force = false) {
               </button>
               <button
                 type="button"
-                class="pressable h-8 cursor-pointer rounded-lg bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium shadow-[var(--shadow-card)]"
+                :disabled="loading"
+                class="pressable h-8 cursor-pointer rounded-lg bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium shadow-[var(--shadow-card)] disabled:opacity-50"
                 @click="submit(true)"
               >
                 Save copy anyway

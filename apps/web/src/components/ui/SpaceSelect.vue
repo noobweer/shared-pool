@@ -17,6 +17,7 @@ import SolarCheckCircleBoldDuotone from '~icons/solar/check-circle-bold-duotone'
 
 defineProps<{
   id?: string
+  ariaLabel?: string
   modelValue: string
   spaces: Space[]
 }>()
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   >
     <SelectTrigger
       :id="id"
+      :aria-label="ariaLabel"
       class="sp-field flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 text-[13px] font-medium text-[var(--fg-primary)]"
     >
       <SelectValue class="truncate" placeholder="Select space" />

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Item } from '@shared-pool/api-client'
 import { useEventListener } from '@vueuse/core'
-import { ref, watch } from 'vue'
+import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { computed, ref, watch } from 'vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import { resolveMediaUrl } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
@@ -17,6 +18,13 @@ const emit = defineEmits<{
   close: []
 }>()
 
+const isOpen = computed({
+  get: () => props.item !== null,
+  set: (v) => {
+    if (!v) emit('close')
+  },
+})
+
 const zoom = ref(1)
 const panX = ref(0)
 const panY = ref(0)
@@ -26,6 +34,8 @@ let startX = 0
 let startY = 0
 let originX = 0
 let originY = 0
+const touchPoints = new Map<number, { x: number; y: number }>()
+let pinchPrevDist = 0
 
 watch(
   () => props.item,
@@ -35,6 +45,8 @@ watch(
     panY.value = 0
     dragging.value = false
     activePointerId = null
+    touchPoints.clear()
+    pinchPrevDist = 0
   },
 )
 
@@ -70,6 +82,16 @@ function onWheel(e: WheelEvent) {
 }
 
 function onPointerDown(e: PointerEvent) {
+  if (e.pointerType === 'touch') {
+    touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (touchPoints.size === 2) {
+      dragging.value = false
+      activePointerId = null
+      const pts = Array.from(touchPoints.values())
+      pinchPrevDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y)
+      return
+    }
+  }
   if (zoom.value <= 1 || activePointerId !== null) return
   activePointerId = e.pointerId
   dragging.value = true
@@ -81,12 +103,34 @@ function onPointerDown(e: PointerEvent) {
 }
 
 function onPointerMove(e: PointerEvent) {
+  if (e.pointerType === 'touch' && touchPoints.has(e.pointerId)) {
+    touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (touchPoints.size === 2) {
+      const pts = Array.from(touchPoints.values())
+      const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y)
+      if (pinchPrevDist > 10 && dist > 10) {
+        zoom.value = clampZoom(Number((zoom.value * (dist / pinchPrevDist)).toFixed(3)))
+        if (zoom.value <= 1) {
+          panX.value = 0
+          panY.value = 0
+        }
+      }
+      pinchPrevDist = dist
+      return
+    }
+  }
   if (!dragging.value || e.pointerId !== activePointerId) return
   panX.value = originX + (e.clientX - startX)
   panY.value = originY + (e.clientY - startY)
 }
 
 function endPointer(e: PointerEvent) {
+  if (e.pointerType === 'touch') {
+    touchPoints.delete(e.pointerId)
+    if (touchPoints.size < 2) {
+      pinchPrevDist = 0
+    }
+  }
   if (e.pointerId !== activePointerId) return
   dragging.value = false
   activePointerId = null
@@ -102,11 +146,6 @@ useEventListener(
   'keydown',
   (e: KeyboardEvent) => {
     if (!props.item) return
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopImmediatePropagation()
-      emit('close')
-    }
     if (e.key === '+' || e.key === '=') zoomBy(0.25)
     if (e.key === '-') zoomBy(-0.25)
     if (e.key === '0') resetView()
@@ -116,21 +155,27 @@ useEventListener(
 </script>
 
 <template>
-  <Teleport to="body">
-    <Transition name="sp-lightbox">
-      <div
-        v-if="item"
-        role="dialog"
-        aria-modal="true"
+  <DialogRoot v-model:open="isOpen">
+    <DialogPortal>
+      <DialogOverlay
+        class="sp-backdrop fixed inset-0 z-[var(--z-lightbox)] bg-black/90 backdrop-blur-sm"
+      />
+      <DialogContent
+        tabindex="-1"
         aria-label="Image preview"
-        class="pointer-events-auto fixed inset-0 z-[var(--z-lightbox)] flex items-center justify-center bg-black/90 backdrop-blur-sm"
+        class="sp-modal-content pointer-events-auto fixed inset-0 z-[var(--z-lightbox)] flex items-center justify-center focus:outline-none"
+        @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
         @pointerdown.stop
         @click.self.stop="emit('close')"
         @wheel.prevent="onWheel"
       >
-        <!-- Floating zoom controls -->
+        <DialogTitle class="sr-only">
+          {{ item?.title ? `Preview: ${item.title}` : 'Image preview' }}
+        </DialogTitle>
+
+        <!-- Floating zoom controls (safe-area aware) -->
         <div
-          class="sp-pill pointer-events-auto fixed bottom-5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full px-2 py-1"
+          class="sp-pill pointer-events-auto fixed bottom-[max(20px,env(safe-area-inset-bottom))] left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full px-2 py-1"
         >
           <IconButton label="Zoom out" shortcut="-" size="sm" @click="zoomBy(-0.25)">
             <SolarMagniferZoomOutLinear aria-hidden="true" class="size-4" />
@@ -146,7 +191,10 @@ useEventListener(
           </IconButton>
         </div>
 
-        <div class="pointer-events-auto fixed top-4 right-4 z-10" @pointerdown.stop>
+        <div
+          class="pointer-events-auto fixed top-[max(16px,env(safe-area-inset-top))] right-4 z-10"
+          @pointerdown.stop
+        >
           <IconButton
             label="Close image preview"
             shortcut="Esc"
@@ -157,7 +205,7 @@ useEventListener(
           </IconButton>
         </div>
 
-        <div class="sp-lightbox-stage flex items-center justify-center">
+        <div v-if="item" class="sp-lightbox-stage flex items-center justify-center">
           <img
             :src="resolveMediaUrl(item.media_url || item.thumb_url)"
             :alt="item.title"
@@ -175,7 +223,7 @@ useEventListener(
             @pointercancel="endPointer"
           />
         </div>
-      </div>
-    </Transition>
-  </Teleport>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
 </template>

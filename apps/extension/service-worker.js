@@ -49,18 +49,26 @@ async function getConfig() {
 }
 
 async function flashBadge(text, color) {
-  await chrome.action.setBadgeText({ text })
-  await chrome.action.setBadgeBackgroundColor({ color })
-  chrome.alarms.create(ALARM_CLEAR_BADGE, { when: Date.now() + 2500 })
+  try {
+    await chrome.action.setBadgeText({ text })
+    await chrome.action.setBadgeBackgroundColor({ color })
+    chrome.alarms.create(ALARM_CLEAR_BADGE, { when: Date.now() + 2500 })
+  } catch {
+    // ignore badge errors
+  }
 }
 
 async function notify(title, message) {
-  await chrome.notifications.create({
-    type: 'basic',
-    iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
-    title,
-    message,
-  })
+  try {
+    await chrome.notifications.create({
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
+      title,
+      message,
+    })
+  } catch {
+    // ignore when OS notifications are disabled
+  }
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {

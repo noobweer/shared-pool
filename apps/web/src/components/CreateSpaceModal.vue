@@ -76,7 +76,7 @@ async function submit() {
       />
       <DialogContent
         tabindex="-1"
-        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-24px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5 focus:outline-none"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] max-h-[90dvh] w-[calc(100vw-24px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-2xl p-5 focus:outline-none"
         @open-auto-focus="onOpenAutoFocus"
       >
         <div class="mb-4 flex items-center justify-between">
@@ -100,6 +100,7 @@ async function submit() {
               v-model="name"
               type="text"
               required
+              maxlength="80"
               autofocus
               placeholder="e.g. Shaders & Motion"
               class="sp-field h-10 w-full rounded-xl px-3.5 text-[13.5px] placeholder:text-[var(--fg-muted)]"
@@ -116,6 +117,7 @@ async function submit() {
                 :key="ic"
                 type="button"
                 :aria-label="ic"
+                :aria-pressed="icon === ic"
                 class="pressable flex aspect-square w-full cursor-pointer items-center justify-center rounded-lg"
                 :class="
                   icon === ic
@@ -132,7 +134,7 @@ async function submit() {
           <div class="flex justify-end pt-1">
             <button
               type="submit"
-              :disabled="loading"
+              :disabled="loading || !name.trim()"
               class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium disabled:opacity-50"
             >
               {{ loading ? 'Creating…' : 'Create space' }}

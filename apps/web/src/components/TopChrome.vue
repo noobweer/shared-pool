@@ -37,9 +37,12 @@ function pickSpace(id: string) {
 }
 
 function switchView(mode: 'list' | 'canvas') {
-  if (mode === 'canvas' && app.activeSpaceId === 'all') {
-    const firstDesign = props.spaces.find((s) => !s.is_inbox) ?? props.spaces[0]
-    if (firstDesign) app.selectSpace(firstDesign.id)
+  if (mode === 'canvas') {
+    if (app.activeSpaceId === 'all') {
+      const firstDesign = props.spaces.find((s) => !s.is_inbox) ?? props.spaces[0]
+      if (!firstDesign) return
+      app.selectSpace(firstDesign.id)
+    }
   }
   app.setViewMode(mode)
 }
@@ -64,7 +67,7 @@ function switchView(mode: 'list' | 'canvas') {
         <PopoverTrigger as-child>
           <button
             type="button"
-            aria-label="Switch space"
+            :aria-label="`${currentSpace ? currentSpace.name : 'All Pool'} — switch space`"
             class="flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13.5px] font-medium text-[var(--fg-primary)] transition-colors duration-140 hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] sm:gap-2 sm:px-3"
           >
             <KindIcon :name="currentSpace?.icon ?? 'all'" :active="true" size="size-4 shrink-0" />
@@ -93,10 +96,11 @@ function switchView(mode: 'list' | 'canvas') {
               <div class="px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--fg-muted)]">
                 Spaces
               </div>
-              <ul role="list" class="space-y-0.5">
+              <ul role="list" class="max-h-[60dvh] space-y-0.5 overflow-y-auto overscroll-contain">
                 <li>
                   <button
                     type="button"
+                    :aria-current="app.activeSpaceId === 'all' ? 'page' : undefined"
                     class="pressable flex h-9 w-full cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
                     :class="
                       app.activeSpaceId === 'all'
@@ -118,6 +122,7 @@ function switchView(mode: 'list' | 'canvas') {
                 <li v-for="sp in spaces" :key="sp.id" class="group/sp relative">
                   <button
                     type="button"
+                    :aria-current="app.activeSpaceId === sp.id ? 'page' : undefined"
                     class="pressable flex h-9 w-full cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
                     :class="
                       app.activeSpaceId === sp.id

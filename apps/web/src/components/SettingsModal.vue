@@ -1,7 +1,21 @@
 <script setup lang="ts">
 import type { APIToken, Invite, User } from '@shared-pool/api-client'
 import { useClipboard, useMediaQuery } from '@vueuse/core'
-import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import {
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogOverlay,
+  AlertDialogPortal,
+  AlertDialogRoot,
+  AlertDialogTitle,
+  DialogContent,
+  DialogOverlay,
+  DialogPortal,
+  DialogRoot,
+  DialogTitle,
+} from 'reka-ui'
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
@@ -21,6 +35,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:open': [v: boolean]
   logout: []
+  userUpdated: [user: User]
 }>()
 
 const { preference, setTheme } = useTheme()
@@ -37,6 +52,9 @@ const aiStatus = ref<{ configured: boolean; model: string; pending_count: number
 const newTokenName = ref('')
 const revealedToken = ref('')
 const loading = ref(false)
+const unlinkingTelegram = ref(false)
+const tokenToRevoke = ref<APIToken | null>(null)
+const revoking = ref(false)
 
 async function loadData() {
   const [tokRes, invRes, aiRes] = await Promise.all([
@@ -80,10 +98,43 @@ async function createToken() {
   }
 }
 
-async function revokeToken(id: string) {
-  await api.DELETE('/api/v1/auth/tokens/{id}', { params: { path: { id } } })
-  tokens.value = tokens.value.filter((t) => t.id !== id)
-  toast.success('Token revoked')
+async function confirmRevokeToken() {
+  if (!tokenToRevoke.value || revoking.value) return
+  revoking.value = true
+  const target = tokenToRevoke.value
+  try {
+    const { error } = await api.DELETE('/api/v1/auth/tokens/{id}', {
+      params: { path: { id: target.id } },
+    })
+    if (error) {
+      toast.error('Failed to revoke token')
+      return
+    }
+    tokens.value = tokens.value.filter((t) => t.id !== target.id)
+    tokenToRevoke.value = null
+    toast.success(`Revoked "${target.name}"`)
+  } catch {
+    toast.error('Network error revoking token')
+  } finally {
+    revoking.value = false
+  }
+}
+
+async function unlinkTelegram() {
+  unlinkingTelegram.value = true
+  try {
+    const { error } = await api.DELETE('/api/v1/auth/telegram')
+    if (error) {
+      toast.error('Failed to unlink Telegram')
+      return
+    }
+    emit('userUpdated', { ...props.user, telegram_linked: false })
+    toast.success('Telegram account unlinked')
+  } catch {
+    toast.error('Network error unlinking Telegram')
+  } finally {
+    unlinkingTelegram.value = false
+  }
 }
 
 async function createInvite() {
@@ -98,7 +149,11 @@ async function createInvite() {
 }
 
 async function handleLogout() {
-  await api.POST('/api/v1/auth/logout')
+  try {
+    await api.POST('/api/v1/auth/logout')
+  } catch {
+    // clear local state even if offline
+  }
   emit('update:open', false)
   emit('logout')
 }
@@ -157,6 +212,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                 v-for="opt in themeOptions"
                 :key="opt.id"
                 type="button"
+                :aria-pressed="preference === opt.id"
                 class="pressable h-7 cursor-pointer rounded-lg text-[12px] font-medium"
                 :class="
                   preference === opt.id
@@ -216,8 +272,8 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
               />
               <button
                 type="submit"
-                :disabled="loading"
-                class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium"
+                :disabled="loading || !newTokenName.trim()"
+                class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium disabled:opacity-50"
               >
                 Create
               </button>
@@ -252,8 +308,13 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                     {{ tok.prefix }}…
                   </span>
                 </div>
-                <IconButton label="Revoke token" size="sm" danger @click="revokeToken(tok.id)">
-                  <SolarTrashBinMinimalisticLinear class="size-3.5" />
+                <IconButton
+                  :label="`Revoke ${tok.name}`"
+                  size="sm"
+                  danger
+                  @click="tokenToRevoke = tok"
+                >
+                  <SolarTrashBinMinimalisticLinear aria-hidden="true" class="size-3.5" />
                 </IconButton>
               </div>
             </div>
@@ -299,6 +360,33 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                   <span>Copy prompt</span>
                 </button>
               </div>
+            </div>
+          </section>
+
+          <!-- Telegram Bot Link Status -->
+          <section v-if="user.telegram_linked">
+            <h3
+              class="mb-2 text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]"
+            >
+              Telegram Bot
+            </h3>
+            <div
+              class="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12.5px]"
+            >
+              <div>
+                <div class="font-medium text-[var(--fg-primary)]">Connected</div>
+                <div class="text-[11.5px] text-[var(--fg-muted)]">
+                  Forward links or photos to your bot DM
+                </div>
+              </div>
+              <button
+                type="button"
+                :disabled="unlinkingTelegram"
+                class="pressable h-8 shrink-0 cursor-pointer rounded-lg bg-[var(--bg-surface)] px-3 text-[12px] font-medium text-[var(--danger)] shadow-[var(--shadow-card)] hover:bg-[var(--danger-tint)] disabled:opacity-50"
+                @click="unlinkTelegram"
+              >
+                {{ unlinkingTelegram ? 'Unlinking…' : 'Unlink' }}
+              </button>
             </div>
           </section>
 
@@ -364,4 +452,41 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
+
+  <!-- Safe confirmation before revoking an active API token -->
+  <AlertDialogRoot
+    :open="tokenToRevoke !== null"
+    @update:open="(v) => !v && (tokenToRevoke = null)"
+  >
+    <AlertDialogPortal>
+      <AlertDialogOverlay
+        class="sp-backdrop fixed inset-0 z-[var(--z-popover)] bg-black/45 backdrop-blur-[1px]"
+      />
+      <AlertDialogContent
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+      >
+        <AlertDialogTitle class="text-[16px] font-semibold text-balance">
+          Revoke "{{ tokenToRevoke?.name }}"?
+        </AlertDialogTitle>
+        <AlertDialogDescription class="mt-1.5 text-[13.5px] text-[var(--fg-secondary)] text-pretty">
+          Any MCP client or browser extension using this token will immediately lose access.
+        </AlertDialogDescription>
+        <div class="mt-5 flex justify-end gap-2">
+          <AlertDialogCancel
+            :disabled="revoking"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+          >
+            Cancel
+          </AlertDialogCancel>
+          <AlertDialogAction
+            :disabled="revoking"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white disabled:opacity-50"
+            @click="confirmRevokeToken"
+          >
+            {{ revoking ? 'Revoking…' : 'Revoke token' }}
+          </AlertDialogAction>
+        </div>
+      </AlertDialogContent>
+    </AlertDialogPortal>
+  </AlertDialogRoot>
 </template>

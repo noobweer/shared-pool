@@ -2,7 +2,7 @@
 import type { Item, Space } from '@shared-pool/api-client'
 import { useDebounceFn } from '@vueuse/core'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useCopyTag } from '@/composables/useCopyTag'
 import { useTheme } from '@/composables/useTheme'
@@ -30,24 +30,39 @@ const { toggleTheme } = useTheme()
 const query = ref('')
 const results = ref<Item[]>([])
 const loading = ref(false)
+const searchError = ref(false)
 const activeIndex = ref(0)
+const itemRowRefs = ref<HTMLElement[]>([])
 let searchAbort: AbortController | null = null
+
+const matchingSpaces = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return props.spaces
+  return props.spaces.filter((sp) => sp.name.toLowerCase().includes(q))
+})
 
 const runSearch = useDebounceFn(async (q: string) => {
   searchAbort?.abort()
   const controller = new AbortController()
   searchAbort = controller
   loading.value = true
+  searchError.value = false
   try {
-    const { data } = await api.GET('/api/v1/items', {
+    const { data, error } = await api.GET('/api/v1/items', {
       params: { query: { q: q.trim() || undefined, limit: 12 } },
       signal: controller.signal,
     })
     if (controller.signal.aborted) return
+    if (error) {
+      searchError.value = true
+      return
+    }
     results.value = data?.items ?? []
     activeIndex.value = 0
   } catch {
-    // ignore aborted search requests
+    if (!controller.signal.aborted) {
+      searchError.value = true
+    }
   } finally {
     if (searchAbort === controller) {
       loading.value = false
@@ -91,9 +106,11 @@ function onInputKeydown(e: KeyboardEvent) {
   if (e.key === 'ArrowDown') {
     e.preventDefault()
     activeIndex.value = (activeIndex.value + 1) % results.value.length
+    nextTick(() => itemRowRefs.value[activeIndex.value]?.scrollIntoView({ block: 'nearest' }))
   } else if (e.key === 'ArrowUp') {
     e.preventDefault()
     activeIndex.value = (activeIndex.value - 1 + results.value.length) % results.value.length
+    nextTick(() => itemRowRefs.value[activeIndex.value]?.scrollIntoView({ block: 'nearest' }))
   } else if (e.key === 'Enter') {
     const picked = results.value[activeIndex.value]
     if (picked) {
@@ -140,6 +157,7 @@ function onInputKeydown(e: KeyboardEvent) {
             <div
               v-for="(item, idx) in results"
               :key="item.id"
+              ref="itemRowRefs"
               class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 transition-colors"
               :class="idx === activeIndex ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'"
               @mouseenter="activeIndex = idx"
@@ -184,18 +202,25 @@ function onInputKeydown(e: KeyboardEvent) {
           </div>
 
           <div
-            v-else-if="!loading && query.trim()"
+            v-else-if="searchError"
+            class="px-3 py-6 text-center text-[12px] text-[var(--danger)]"
+          >
+            Search failed. Check your connection and try again.
+          </div>
+
+          <div
+            v-else-if="!loading && query.trim() && matchingSpaces.length === 0"
             class="px-3 py-6 text-center text-[12px] text-[var(--fg-muted)]"
           >
             No references match "{{ query }}"
           </div>
 
-          <!-- Spaces -->
-          <div v-if="!query.trim()" class="border-t border-[var(--border-hair)] pt-1.5">
+          <!-- Spaces (always filtered live as you type!) -->
+          <div v-if="matchingSpaces.length > 0" class="border-t border-[var(--border-hair)] pt-1.5">
             <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">Switch space</div>
             <div class="grid grid-cols-2 gap-0.5">
               <button
-                v-for="sp in spaces"
+                v-for="sp in matchingSpaces"
                 :key="sp.id"
                 type="button"
                 class="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
@@ -205,7 +230,7 @@ function onInputKeydown(e: KeyboardEvent) {
                   <KindIcon :name="sp.icon" size="size-3.5" />
                   <span class="truncate">{{ sp.name }}</span>
                 </span>
-                <span class="font-mono text-[10.5px] opacity-60 tabular-nums">{{
+                <span class="font-mono text-[10.5px] text-[var(--fg-muted)] tabular-nums">{{
                   sp.item_count
                 }}</span>
               </button>

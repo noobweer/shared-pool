@@ -76,6 +76,8 @@ async function submit() {
       }
       emit('authenticated', data.user)
     }
+  } catch {
+    error.value = 'Cannot reach server. Check your connection and try again.'
   } finally {
     loading.value = false
   }
@@ -207,7 +209,10 @@ async function submit() {
         <button
           type="button"
           class="cursor-pointer text-[12px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
-          @click="mode = mode === 'login' ? 'invite' : 'login'"
+          @click="
+            mode = mode === 'login' ? 'invite' : 'login';
+            error = ''
+          "
         >
           {{ mode === 'login' ? 'Have an invite code?' : 'Back to sign in' }}
         </button>

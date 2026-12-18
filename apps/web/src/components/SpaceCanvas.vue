@@ -55,8 +55,25 @@ const highlightedId = ref<string | null>(null)
 const trayOpen = ref(typeof window !== 'undefined' ? window.innerWidth >= 768 : true)
 const minimapOpen = ref(false)
 const autoFramedSpaceId = ref<string | null>(null)
+const draggingItemId = ref<string | null>(null)
 const editingSectionId = ref<string | null>(null)
 const sectionTitleDraft = ref('')
+const sectionInputRefs = ref<HTMLInputElement[]>([])
+const failedImages = reactive<Record<string, boolean>>({})
+
+function toggleMinimap() {
+  minimapOpen.value = !minimapOpen.value
+  if (minimapOpen.value && viewportSize.width < 1024) {
+    trayOpen.value = false
+  }
+}
+
+function openTray() {
+  trayOpen.value = true
+  if (viewportSize.width < 1024) {
+    minimapOpen.value = false
+  }
+}
 
 useResizeObserver(viewportRef, (entries) => {
   const rect = entries[0]?.contentRect
@@ -433,7 +450,14 @@ function onViewportPointerDown(e: PointerEvent) {
   if (e.pointerType === 'touch') {
     touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (touchPoints.size === 2) {
-      // Transition cleanly into 2-finger pinch zoom
+      // Cancel any active single-finger card/section drag so pinch never corrupts positions
+      if (activeDragCleanup) {
+        activeDragCleanup()
+        activeDragCleanup = null
+        draggingItemId.value = null
+        Object.keys(itemPosOverrides).forEach((k) => delete itemPosOverrides[k])
+        Object.keys(sectionPosOverrides).forEach((k) => delete sectionPosOverrides[k])
+      }
       isPanning.value = false
       activePanPointerId = null
       const pts = Array.from(touchPoints.values())
@@ -549,6 +573,7 @@ function onCardPointerDown(e: PointerEvent, it: Item) {
     window.removeEventListener('pointerup', onUp)
     window.removeEventListener('pointercancel', onCancel)
     if (activeDragCleanup === cleanup) activeDragCleanup = null
+    if (draggingItemId.value === it.id) draggingItemId.value = null
     try {
       targetEl.releasePointerCapture(pointerId)
     } catch {
@@ -556,12 +581,14 @@ function onCardPointerDown(e: PointerEvent, it: Item) {
     }
   }
 
+  const deadzone = e.pointerType === 'touch' ? 8 : 5
   const onMove = (ev: PointerEvent) => {
-    if (ev.pointerId !== pointerId) return
+    if (ev.pointerId !== pointerId || touchPoints.size >= 2) return
     const dx = ev.clientX - startX
     const dy = ev.clientY - startY
-    if (!moved && Math.hypot(dx, dy) < 5) return
+    if (!moved && Math.hypot(dx, dy) < deadzone) return
     moved = true
+    draggingItemId.value = it.id
     itemPosOverrides[it.id] = {
       x: Math.round(orig.x + dx / zoom.value),
       y: Math.round(orig.y + dy / zoom.value),
@@ -729,18 +756,25 @@ function onSectionDragStart(e: PointerEvent, sec: Section) {
 
 // --- Section resize handle ---
 function onSectionResizeStart(e: PointerEvent, sec: Section) {
-  if (activeDragCleanup) return
+  if (e.button !== 0 || activeDragCleanup) return
   e.stopPropagation()
   const pointerId = e.pointerId
   const startX = e.clientX
   const startY = e.clientY
   const orig = getSectionRect(sec)
+  const targetEl = e.currentTarget as HTMLElement
+  targetEl.setPointerCapture(pointerId)
 
   const cleanup = () => {
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
     window.removeEventListener('pointercancel', onCancel)
     if (activeDragCleanup === cleanup) activeDragCleanup = null
+    try {
+      targetEl.releasePointerCapture(pointerId)
+    } catch {
+      // ignore
+    }
   }
 
   const onMove = (ev: PointerEvent) => {
@@ -812,6 +846,10 @@ async function createSectionAtCenter() {
 function startRenameSection(sec: Section) {
   editingSectionId.value = sec.id
   sectionTitleDraft.value = sec.title
+  nextTick(() => {
+    sectionInputRefs.value[0]?.focus()
+    sectionInputRefs.value[0]?.select()
+  })
 }
 
 async function commitRenameSection(sec: Section) {
@@ -830,13 +868,38 @@ async function commitRenameSection(sec: Section) {
 }
 
 async function deleteSection(sec: Section) {
+  const snapshot = { ...sec }
   const { error } = await api.DELETE('/api/v1/sections/{id}', { params: { path: { id: sec.id } } })
   if (error) {
     toast.error('Failed to remove section')
     return
   }
   emit('refresh')
-  toast.success(`Removed section "${sec.title}"`)
+  toast.success(`Removed section "${snapshot.title}"`, {
+    duration: 6000,
+    action: {
+      label: 'Undo',
+      onClick: async () => {
+        const { error: restoreErr } = await api.POST('/api/v1/spaces/{space_id}/sections', {
+          params: { path: { space_id: props.spaceId } },
+          body: {
+            title: snapshot.title,
+            x: snapshot.x,
+            y: snapshot.y,
+            width: snapshot.width,
+            height: snapshot.height,
+            color: snapshot.color,
+          },
+        })
+        if (restoreErr) {
+          toast.error('Could not restore section')
+          return
+        }
+        emit('refresh')
+        toast.success(`Restored "${snapshot.title}"`)
+      },
+    },
+  })
 }
 
 // Place single unplaced item into current viewport center
@@ -938,22 +1001,23 @@ function openExternal(url?: string) {
           <div class="flex min-w-0 items-center gap-2">
             <input
               v-if="editingSectionId === sec.id"
+              ref="sectionInputRefs"
               v-model="sectionTitleDraft"
               type="text"
-              autofocus
+              aria-label="Section title"
               class="h-7 rounded-md bg-[var(--bg-surface)] px-2 text-[13px] font-semibold text-[var(--fg-primary)]"
               @keydown.enter="commitRenameSection(sec)"
+              @keydown.esc.stop="editingSectionId = null"
               @blur="commitRenameSection(sec)"
             />
-            <button
+            <span
               v-else
-              type="button"
               class="cursor-text truncate text-[13px] font-semibold text-[var(--fg-primary)]"
               title="Double-click to rename section"
               @dblclick.stop="startRenameSection(sec)"
             >
               {{ sec.title }}
-            </button>
+            </span>
           </div>
 
           <div
@@ -982,10 +1046,14 @@ function openExternal(url?: string) {
           </div>
         </div>
 
-        <!-- Bottom-right resize grip -->
+        <!-- Bottom-right resize grip (zoom-compensated hit target) -->
         <div
           role="presentation"
-          class="sp-sec-actions absolute right-0 bottom-0 size-5 cursor-nwse-resize rounded-br-2xl opacity-0 transition-opacity group-hover/sec:opacity-100"
+          class="sp-sec-actions absolute right-0 bottom-0 cursor-nwse-resize rounded-br-2xl opacity-0 transition-opacity group-hover/sec:opacity-100"
+          :style="{
+            width: 'calc(24px * var(--inv-zoom, 1))',
+            height: 'calc(24px * var(--inv-zoom, 1))',
+          }"
           @pointerdown="onSectionResizeStart($event, sec)"
         >
           <div
@@ -994,12 +1062,15 @@ function openExternal(url?: string) {
         </div>
       </div>
 
-      <!-- Placed Canvas Cards -->
+      <!-- Placed Canvas Cards (keyboard accessible via Tab + Enter/Space) -->
       <article
         v-for="it in placedItems"
         :key="it.id"
-        class="sp-card sp-card-surface sp-squircle group absolute touch-none overflow-hidden rounded-2xl transition-opacity duration-150"
+        tabindex="0"
+        :aria-label="it.title || it.domain || 'Saved reference'"
+        class="sp-card sp-card-surface sp-squircle group absolute touch-none overflow-hidden rounded-2xl"
         :class="[
+          draggingItemId === it.id && 'z-20 shadow-[var(--shadow-overlay)]',
           (selectedItemId === it.id || highlightedId === it.id) &&
             'ring-2 ring-[var(--focus-ring)]',
           searchTerm && !matchesSearch(it) && 'opacity-20',
@@ -1010,9 +1081,11 @@ function openExternal(url?: string) {
           width: `${getItemRect(it).w}px`,
         }"
         @pointerdown="onCardPointerDown($event, it)"
+        @keydown.enter.self="emit('openItem', it.id)"
+        @keydown.space.self.prevent="emit('openItem', it.id)"
       >
         <div
-          v-if="it.thumb_url || it.media_url"
+          v-if="(it.thumb_url || it.media_url) && !failedImages[it.id]"
           class="w-full overflow-hidden bg-[var(--bg-subtle)]"
         >
           <img
@@ -1020,6 +1093,7 @@ function openExternal(url?: string) {
             :alt="it.title || 'Saved preview'"
             draggable="false"
             class="block h-auto max-h-[380px] w-full object-cover object-top"
+            @error="failedImages[it.id] = true"
           />
         </div>
         <div
@@ -1240,7 +1314,7 @@ function openExternal(url?: string) {
           :label="minimapOpen ? 'Hide minimap' : 'Show minimap'"
           :active="minimapOpen"
           class="rounded-full"
-          @click="minimapOpen = !minimapOpen"
+          @click="toggleMinimap"
         >
           <SolarMapLinear aria-hidden="true" class="size-[19px]" />
         </IconButton>
@@ -1257,7 +1331,7 @@ function openExternal(url?: string) {
         <button
           type="button"
           class="pressable flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[12.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
-          @click="trayOpen = true"
+          @click="openTray"
         >
           <SolarInboxInLinear aria-hidden="true" class="size-4" />
           <span>Unplaced</span>
@@ -1269,7 +1343,7 @@ function openExternal(url?: string) {
 
       <div
         v-else
-        class="sp-overlay flex max-h-[calc(100dvh-160px)] w-72 flex-col overflow-hidden rounded-2xl"
+        class="sp-overlay flex max-h-[calc(100dvh-160px)] w-[min(18rem,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl"
       >
         <div
           class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-3.5 py-2.5"

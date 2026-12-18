@@ -25,8 +25,12 @@ function syncMeta(pref: ThemePreference, resolved: 'light' | 'dark') {
   }
   const themeColor = resolved === 'dark' ? '#0e0e10' : '#f8f8f9'
   document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
-    if (!m.media || (pref !== 'system' && m.media.includes(resolved))) {
+    if (pref !== 'system') {
       m.content = themeColor
+    } else if (m.media.includes('dark')) {
+      m.content = '#0e0e10'
+    } else {
+      m.content = '#f8f8f9'
     }
   })
 }

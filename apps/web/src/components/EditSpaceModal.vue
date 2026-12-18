@@ -137,7 +137,7 @@ async function confirmDelete() {
       />
       <DialogContent
         tabindex="-1"
-        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-24px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5 focus:outline-none"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] max-h-[90dvh] w-[calc(100vw-24px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-2xl p-5 focus:outline-none"
         @open-auto-focus="onOpenAutoFocus"
       >
         <div class="mb-4 flex items-center justify-between">
@@ -176,6 +176,7 @@ async function confirmDelete() {
                 :key="ic"
                 type="button"
                 :aria-label="ic"
+                :aria-pressed="icon === ic"
                 class="pressable flex aspect-square w-full cursor-pointer items-center justify-center rounded-lg"
                 :class="
                   icon === ic
@@ -221,10 +222,10 @@ async function confirmDelete() {
   <AlertDialogRoot v-model:open="confirmDeleteOpen">
     <AlertDialogPortal>
       <AlertDialogOverlay
-        class="sp-backdrop fixed inset-0 z-[var(--z-modal)] bg-black/45 backdrop-blur-[1px]"
+        class="sp-backdrop fixed inset-0 z-[var(--z-popover)] bg-black/45 backdrop-blur-[1px]"
       />
       <AlertDialogContent
-        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
       >
         <AlertDialogTitle class="text-[16px] font-semibold text-balance">
           Delete "{{ space?.name }}"?
@@ -248,10 +249,11 @@ async function confirmDelete() {
             Cancel
           </AlertDialogCancel>
           <AlertDialogAction
-            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger)] px-4 text-[13px] font-medium text-white"
+            :disabled="deleting"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white disabled:opacity-50"
             @click="confirmDelete"
           >
-            Delete space
+            {{ deleting ? 'Deleting…' : 'Delete space' }}
           </AlertDialogAction>
         </div>
       </AlertDialogContent>

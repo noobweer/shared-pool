@@ -101,7 +101,7 @@ function toggleTag(tag: string, e: MouseEvent) {
       <div
         ref="kindsScrollRef"
         :style="kindsMaskStyle"
-        class="flex min-w-0 w-full flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 [scroll-snap-type:x_proximity] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        class="-mx-1 -my-1 flex min-w-0 w-full flex-1 items-center gap-1.5 overflow-x-auto px-1 py-1 [scroll-snap-type:x_proximity] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <button
           v-for="k in kinds"
@@ -153,7 +153,7 @@ function toggleTag(tag: string, e: MouseEvent) {
       v-if="tags.length > 0"
       ref="tagsScrollRef"
       :style="tagsMaskStyle"
-      class="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      class="-mx-1 -my-1 flex min-w-0 items-center gap-1.5 overflow-x-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <button
         v-for="t in tags.slice(0, 20)"
@@ -169,7 +169,7 @@ function toggleTag(tag: string, e: MouseEvent) {
         @click="toggleTag(t.tag, $event)"
       >
         <span>#{{ t.tag }}</span>
-        <span class="font-mono text-[11px] opacity-65 tabular-nums">{{ t.count }}</span>
+        <span class="font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">{{ t.count }}</span>
       </button>
     </div>
   </nav>

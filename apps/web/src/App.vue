@@ -31,11 +31,33 @@ const queryClient = useQueryClient()
 const { resolvedTheme } = useTheme()
 
 const booting = ref(true)
+const bootError = ref(false)
 const initialized = ref(true)
 const currentUser = ref<User | null>(null)
 const dragOverActive = ref(false)
 let dragDepth = 0
 let internalDrag = false
+
+async function bootApp() {
+  booting.value = true
+  bootError.value = false
+  try {
+    const [statusRes, meRes] = await Promise.all([
+      api.GET('/api/v1/auth/status'),
+      api.GET('/api/v1/auth/me'),
+    ])
+    if (statusRes.error) {
+      bootError.value = true
+      return
+    }
+    initialized.value = statusRes.data?.initialized ?? true
+    currentUser.value = meRes.data?.user ?? null
+  } catch {
+    bootError.value = true
+  } finally {
+    booting.value = false
+  }
+}
 
 useEventListener(window, 'dragstart', () => {
   internalDrag = true
@@ -46,17 +68,8 @@ useEventListener(window, 'dragend', () => {
   dragOverActive.value = false
 })
 
-onMounted(async () => {
-  try {
-    const [statusRes, meRes] = await Promise.all([
-      api.GET('/api/v1/auth/status'),
-      api.GET('/api/v1/auth/me'),
-    ])
-    initialized.value = statusRes.data?.initialized ?? true
-    currentUser.value = meRes.data?.user ?? null
-  } finally {
-    booting.value = false
-  }
+onMounted(() => {
+  bootApp()
 })
 
 const debouncedQuery = useDebounce(
@@ -155,6 +168,16 @@ const activeSpace = computed(() => spaces.value.find((s) => s.id === app.activeS
 const editingSpace = computed(() => spaces.value.find((s) => s.id === app.editingSpaceId) ?? null)
 
 const totalItems = computed(() => spaces.value.reduce((acc, s) => acc + s.item_count, 0))
+
+const hasActiveFilters = computed(
+  () => app.activeKind !== 'all' || app.activeTag !== null || app.searchQuery.trim() !== '',
+)
+
+function clearLibraryFilters() {
+  app.activeKind = 'all'
+  app.activeTag = null
+  app.searchQuery = ''
+}
 
 const localSelectedItem = computed(() => {
   if (!app.selectedItemId) return null
@@ -332,6 +355,26 @@ async function handleDrop(e: DragEvent) {
       />
     </div>
 
+    <!-- Server unreachable during boot -->
+    <div
+      v-else-if="bootError"
+      class="flex min-h-dvh flex-col items-center justify-center px-6 text-center"
+    >
+      <p class="text-[15px] font-semibold text-[var(--fg-primary)]">
+        Cannot reach Shared Pool server
+      </p>
+      <p class="mt-1.5 max-w-xs text-[13px] text-[var(--fg-secondary)]">
+        Check that the backend is running and try again.
+      </p>
+      <button
+        type="button"
+        class="pressable sp-active-pill mt-4 h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium"
+        @click="bootApp"
+      >
+        Retry
+      </button>
+    </div>
+
     <!-- Setup / Login -->
     <AuthView
       v-else-if="!currentUser"
@@ -359,17 +402,24 @@ async function handleDrop(e: DragEvent) {
       <TopChrome :spaces="spaces" :total-items="totalItems" />
 
       <!-- Infinite Canvas Mode -->
-      <SpaceCanvas
+      <main
         v-if="app.viewMode === 'canvas' && activeSpace"
-        :space-id="activeSpace.id"
-        :space-name="activeSpace.name"
-        :items="canvasItems"
-        :sections="sections"
-        :selected-item-id="app.selectedItemId"
-        @open-item="app.openItem($event)"
-        @refresh="invalidateLibrary()"
-        @open-auto-organize="app.autoOrganizeOpen = true"
-      />
+        id="pool-main"
+        tabindex="-1"
+        class="h-dvh w-full focus:outline-none"
+      >
+        <h1 class="sr-only">{{ activeSpace.name }} canvas</h1>
+        <SpaceCanvas
+          :space-id="activeSpace.id"
+          :space-name="activeSpace.name"
+          :items="canvasItems"
+          :sections="sections"
+          :selected-item-id="app.selectedItemId"
+          @open-item="app.openItem($event)"
+          @refresh="invalidateLibrary()"
+          @open-auto-organize="app.autoOrganizeOpen = true"
+        />
+      </main>
 
       <!-- Library / Masonry Mode -->
       <template v-else>
@@ -426,6 +476,24 @@ async function handleDrop(e: DragEvent) {
             </div>
           </div>
 
+          <!-- Error State -->
+          <div
+            v-else-if="itemsQuery.isError.value"
+            class="mx-auto mt-20 flex max-w-xs flex-col items-center text-center"
+          >
+            <h2 class="text-[14px] font-semibold text-balance">Failed to load references</h2>
+            <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)] text-pretty">
+              Could not fetch items from the server. Check your connection and retry.
+            </p>
+            <button
+              type="button"
+              class="pressable sp-active-pill mt-4 h-9 cursor-pointer rounded-full px-4 text-[12.5px] font-medium"
+              @click="itemsQuery.refetch()"
+            >
+              Retry
+            </button>
+          </div>
+
           <!-- Masonry Grid -->
           <div
             v-else-if="items.length > 0"
@@ -439,6 +507,24 @@ async function handleDrop(e: DragEvent) {
               :show-space="app.activeSpaceId === 'all'"
               @open="app.openItem($event.id)"
             />
+          </div>
+
+          <!-- Filtered Zero State -->
+          <div
+            v-else-if="hasActiveFilters"
+            class="mx-auto mt-20 flex max-w-xs flex-col items-center text-center"
+          >
+            <h2 class="text-[14px] font-semibold text-balance">No matching references</h2>
+            <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)] text-pretty">
+              Try adjusting your search query, source category, or tag filter.
+            </p>
+            <button
+              type="button"
+              class="pressable mt-4 h-9 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-4 text-[12.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
+              @click="clearLibraryFilters"
+            >
+              Clear filters
+            </button>
           </div>
 
           <!-- Empty State (one clear next action per baseline-ui) -->
@@ -503,7 +589,12 @@ async function handleDrop(e: DragEvent) {
         @select-item="(it: Item) => app.openItem(it.id)"
       />
 
-      <SettingsModal v-model:open="app.settingsOpen" :user="currentUser" @logout="handleLogout" />
+      <SettingsModal
+        v-model:open="app.settingsOpen"
+        :user="currentUser"
+        @logout="handleLogout"
+        @user-updated="(u: User) => (currentUser = u)"
+      />
 
       <CreateSpaceModal v-model:open="app.createSpaceOpen" @created="onSpaceCreated" />
 

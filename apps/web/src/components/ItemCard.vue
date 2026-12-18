@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Item } from '@shared-pool/api-client'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useCopyTag } from '@/composables/useCopyTag'
@@ -23,6 +23,13 @@ const emit = defineEmits<{
 const { activeCopiedRef, copyRef } = useCopyTag()
 
 const isCopied = computed(() => activeCopiedRef.value === props.item.ref_tag)
+const imgFailed = ref(false)
+watch(
+  () => [props.item.thumb_url, props.item.media_url],
+  () => {
+    imgFailed.value = false
+  },
+)
 
 // Only clamp extreme tall infographics; standard 16:9 YouTube, 4:3, and pins render uncropped
 const isUltraTall = computed(() => {
@@ -52,7 +59,7 @@ function openExternal() {
     >
       <!-- Full uncropped media preview -->
       <div
-        v-if="item.thumb_url || item.media_url"
+        v-if="(item.thumb_url || item.media_url) && !imgFailed"
         class="relative w-full overflow-hidden bg-[var(--bg-subtle)]"
       >
         <img
@@ -65,6 +72,7 @@ function openExternal() {
           decoding="async"
           class="block w-full select-none"
           :class="isUltraTall ? 'max-h-[420px] object-cover object-top' : 'h-auto'"
+          @error="imgFailed = true"
         />
       </div>
 
@@ -100,7 +108,9 @@ function openExternal() {
           <span class="truncate">{{ item.domain || item.kind }}</span>
           <template v-if="showSpace && item.space_name">
             <span aria-hidden="true" class="opacity-45">·</span>
-            <span class="shrink-0 text-[var(--fg-secondary)]">{{ item.space_name }}</span>
+            <span class="max-w-[45%] shrink-0 truncate text-[var(--fg-secondary)]">{{
+              item.space_name
+            }}</span>
           </template>
         </div>
       </div>

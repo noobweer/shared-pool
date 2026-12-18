@@ -1,3 +1,4 @@
+const loadingView = document.getElementById('loading-view')
 const settingsView = document.getElementById('settings-view')
 const captureView = document.getElementById('capture-view')
 const settingsForm = document.getElementById('settings-form')
@@ -19,6 +20,7 @@ const noteInput = document.getElementById('note-input')
 const saveBtn = document.getElementById('save-btn')
 const resultBox = document.getElementById('result-box')
 const resultText = document.getElementById('result-text')
+const forceSaveBtn = document.getElementById('force-save')
 const copyRefBtn = document.getElementById('copy-ref')
 
 let currentTabUrl = ''
@@ -49,10 +51,20 @@ async function getConfig() {
   }
 }
 
+function isLocalHostUrl(url) {
+  try {
+    const u = new URL(url)
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]'
+  } catch {
+    return false
+  }
+}
+
 function showView(name) {
+  loadingView.hidden = name !== 'loading'
   settingsView.hidden = name !== 'settings'
   captureView.hidden = name !== 'capture'
-  toggleSettingsBtn.hidden = !isConfigured
+  toggleSettingsBtn.hidden = !isConfigured || name === 'loading'
   if (isConfigured) {
     const inSettings = name === 'settings'
     iconSettings.hidden = inSettings
@@ -80,21 +92,39 @@ async function loadSpaces(cfg) {
 
   if (cfg.defaultSpaceId && spaces.some((s) => s.id === cfg.defaultSpaceId)) {
     spaceSelect.value = cfg.defaultSpaceId
+  } else {
+    // Clear stale defaultSpaceId (e.g. deleted space or switched server) so right-click save never 404s
+    const fallbackId = spaces.find((s) => s.is_inbox)?.id || spaces[0]?.id || ''
+    if (fallbackId) spaceSelect.value = fallbackId
+    await chrome.storage.local.set({ defaultSpaceId: fallbackId })
   }
+}
+
+function setResult(text, { isError = false, refTag = '', showForce = false } = {}) {
+  resultText.textContent = text
+  resultBox.classList.toggle('is-error', isError)
+  forceSaveBtn.hidden = !showForce
+  if (refTag) {
+    lastRefTag = refTag
+    copyRefBtn.textContent = refTag
+    copyRefBtn.hidden = false
+  } else {
+    copyRefBtn.hidden = true
+  }
+  resultBox.hidden = false
 }
 
 function updateTabValidityUI() {
   if (!isHttpUrl(currentTabUrl)) {
     saveBtn.disabled = true
-    resultText.textContent = 'Only http:// and https:// pages can be saved.'
-    copyRefBtn.hidden = true
-    resultBox.hidden = false
+    setResult('Only http:// and https:// pages can be saved.', { isError: true })
   } else {
     saveBtn.disabled = false
   }
 }
 
 async function init() {
+  showView('loading')
   const cfg = await getConfig()
   serverUrlInput.value = cfg.serverUrl || 'http://localhost:8080'
   apiTokenInput.value = cfg.apiToken || ''
@@ -119,6 +149,7 @@ async function init() {
   } catch {
     isConfigured = false
     settingsMsg.textContent = 'Could not connect. Check Server URL & API Token.'
+    settingsMsg.classList.add('is-error')
     showView('settings')
   }
 }
@@ -132,8 +163,15 @@ settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault()
   const serverUrl = serverUrlInput.value.trim().replace(/\/+$/, '')
   const apiToken = apiTokenInput.value.trim()
+  settingsMsg.classList.remove('is-error')
   if (!isHttpUrl(serverUrl) || !apiToken) {
     settingsMsg.textContent = 'Enter a valid http(s) Server URL and API Token.'
+    settingsMsg.classList.add('is-error')
+    return
+  }
+  if (serverUrl.startsWith('http://') && !isLocalHostUrl(serverUrl)) {
+    settingsMsg.textContent = 'Use https:// for remote servers (http:// is only for localhost).'
+    settingsMsg.classList.add('is-error')
     return
   }
 
@@ -141,15 +179,18 @@ settingsForm.addEventListener('submit', async (e) => {
   saveSettingsBtn.textContent = 'Connecting…'
   settingsMsg.textContent = 'Testing connection…'
   try {
+    const prevCfg = await getConfig()
+    const preserveDefault = prevCfg.serverUrl === serverUrl ? prevCfg.defaultSpaceId : ''
     // Verify connection BEFORE persisting credentials
-    await loadSpaces({ serverUrl, apiToken, defaultSpaceId: '' })
+    await loadSpaces({ serverUrl, apiToken, defaultSpaceId: preserveDefault })
     await chrome.storage.local.set({ serverUrl, apiToken })
     isConfigured = true
-    settingsMsg.textContent = 'Connected!'
+    settingsMsg.textContent = ''
     showView('capture')
   } catch (err) {
     const msg = err?.name === 'AbortError' ? 'Connection timed out' : err?.message || String(err)
     settingsMsg.textContent = `Connection failed: ${msg}`
+    settingsMsg.classList.add('is-error')
   } finally {
     saveSettingsBtn.disabled = false
     saveSettingsBtn.textContent = 'Connect'
@@ -160,11 +201,11 @@ spaceSelect.addEventListener('change', async () => {
   await chrome.storage.local.set({ defaultSpaceId: spaceSelect.value })
 })
 
-captureForm.addEventListener('submit', async (e) => {
-  e.preventDefault()
+async function submitCapture(force = false) {
   if (!isHttpUrl(currentTabUrl)) return
   const cfg = await getConfig()
   saveBtn.disabled = true
+  forceSaveBtn.disabled = true
   saveBtn.textContent = 'Saving…'
   resultBox.hidden = true
 
@@ -185,38 +226,46 @@ captureForm.addEventListener('submit', async (e) => {
         space_id: spaceSelect.value || undefined,
         user_note: noteInput.value.trim(),
         tags,
+        force,
       }),
     })
     const data = await res.json().catch(() => null)
     if (!res.ok) {
-      resultText.textContent = data?.detail || `Save failed (HTTP ${res.status})`
-      copyRefBtn.hidden = true
-      resultBox.hidden = false
+      setResult(data?.detail || `Save failed (HTTP ${res.status})`, { isError: true })
       return
     }
     if (!data?.item) {
-      resultText.textContent = 'Unexpected server response'
-      copyRefBtn.hidden = true
-      resultBox.hidden = false
+      setResult('Unexpected server response', { isError: true })
       return
     }
 
-    lastRefTag = data.item.ref_tag
-    resultText.textContent = data.duplicate
-      ? `Already in ${data.item.space_name || 'pool'}`
-      : `Saved to ${data.item.space_name || 'pool'}`
-    copyRefBtn.textContent = lastRefTag
-    copyRefBtn.hidden = false
-    resultBox.hidden = false
+    if (data.duplicate) {
+      setResult(`Already in ${data.item.space_name || 'pool'}`, {
+        refTag: data.item.ref_tag,
+        showForce: true,
+      })
+    } else {
+      setResult(`Saved to ${data.item.space_name || 'pool'}`, {
+        refTag: data.item.ref_tag,
+      })
+    }
   } catch (err) {
     const msg = err?.name === 'AbortError' ? 'Request timed out' : err?.message || String(err)
-    resultText.textContent = `Error: ${msg}`
-    copyRefBtn.hidden = true
-    resultBox.hidden = false
+    setResult(`Error: ${msg}`, { isError: true })
   } finally {
     saveBtn.disabled = !isHttpUrl(currentTabUrl)
+    forceSaveBtn.disabled = false
     saveBtn.textContent = 'Save tab'
   }
+}
+
+captureForm.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  await submitCapture(false)
+})
+
+forceSaveBtn.addEventListener('click', async () => {
+  await submitCapture(true)
 })
 
 copyRefBtn.addEventListener('click', async () => {

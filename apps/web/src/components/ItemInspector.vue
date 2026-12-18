@@ -50,8 +50,8 @@ const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
 const app = useAppStore()
 const { activeCopiedRef, copyRef } = useCopyTag()
 
-function preventWhenLightbox(e: Event) {
-  if (app.lightboxItem) {
+function preventWhenSubOverlay(e: Event) {
+  if (app.lightboxItem || confirmDeleteOpen.value) {
     e.preventDefault()
   }
 }
@@ -68,12 +68,24 @@ const spaceId = ref('')
 const tags = ref<string[]>([])
 const tagDraft = ref('')
 const saving = ref(false)
+const deleting = ref(false)
+const imgFailed = ref(false)
 const confirmDeleteOpen = ref(false)
+let loadedItemId: string | null = null
 
 watch(
   () => props.item,
   (it) => {
-    if (!it) return
+    if (!it) {
+      loadedItemId = null
+      imgFailed.value = false
+      return
+    }
+    const isSameItem = it.id === loadedItemId
+    // Never overwrite user's unsaved form edits on a background refetch of the same item!
+    if (isSameItem && isDirty.value) return
+    loadedItemId = it.id
+    imgFailed.value = false
     title.value = it.title
     userNote.value = it.user_note
     spaceId.value = it.space_id
@@ -96,7 +108,8 @@ const isDirty = computed(() => {
     title.value !== props.item.title ||
     userNote.value !== props.item.user_note ||
     spaceId.value !== props.item.space_id ||
-    tags.value.join(',') !== (props.item.tags ?? []).join(',')
+    tags.value.join(',') !== (props.item.tags ?? []).join(',') ||
+    tagDraft.value.trim() !== ''
   )
 })
 
@@ -113,7 +126,11 @@ function removeTag(tag: string) {
 }
 
 async function saveChanges() {
-  if (!props.item || !isDirty.value) return
+  if (!props.item) return
+  if (tagDraft.value.trim()) {
+    addTagFromDraft()
+  }
+  if (!isDirty.value) return
   saving.value = true
   try {
     const { data, error } = await api.PATCH('/api/v1/items/{id}', {
@@ -131,25 +148,34 @@ async function saveChanges() {
     }
     emit('updated', data.item)
     toast.success('Saved', { duration: 1400 })
+  } catch {
+    toast.error('Network error while saving')
   } finally {
     saving.value = false
   }
 }
 
 async function confirmDelete() {
-  if (!props.item) return
+  if (!props.item || deleting.value) return
+  deleting.value = true
   const id = props.item.id
-  const { error } = await api.DELETE('/api/v1/items/{id}', {
-    params: { path: { id } },
-  })
-  confirmDeleteOpen.value = false
-  if (error) {
-    toast.error('Failed to delete item')
-    return
+  try {
+    const { error } = await api.DELETE('/api/v1/items/{id}', {
+      params: { path: { id } },
+    })
+    confirmDeleteOpen.value = false
+    if (error) {
+      toast.error('Failed to delete item')
+      return
+    }
+    emit('deleted', id)
+    emit('close')
+    toast.success('Deleted')
+  } catch {
+    toast.error('Network error while deleting')
+  } finally {
+    deleting.value = false
   }
-  emit('deleted', id)
-  emit('close')
-  toast.success('Deleted')
 }
 
 async function triggerReEnrich() {
@@ -177,9 +203,9 @@ async function triggerReEnrich() {
         class="sp-overlay sp-drawer-right fixed inset-y-3 right-3 z-[var(--z-drawer)] flex w-[420px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl focus:outline-none"
         @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
         @close-auto-focus="onCloseAutoFocus"
-        @pointer-down-outside="preventWhenLightbox"
-        @interact-outside="preventWhenLightbox"
-        @escape-key-down="preventWhenLightbox"
+        @pointer-down-outside="preventWhenSubOverlay"
+        @interact-outside="preventWhenSubOverlay"
+        @escape-key-down="preventWhenSubOverlay"
       >
         <DialogTitle class="sr-only">Item details</DialogTitle>
 
@@ -250,7 +276,7 @@ async function triggerReEnrich() {
           <div class="flex-1 space-y-5 overflow-y-auto overscroll-contain p-4">
             <!-- Uncropped preview image -->
             <button
-              v-if="item.media_url || item.thumb_url"
+              v-if="(item.media_url || item.thumb_url) && !imgFailed"
               type="button"
               aria-label="Open full-screen zoom viewer"
               class="block w-full cursor-zoom-in overflow-hidden rounded-xl bg-[var(--bg-subtle)] focus-visible:outline-offset-2"
@@ -263,6 +289,7 @@ async function triggerReEnrich() {
                 :height="item.media_height || undefined"
                 draggable="false"
                 class="block h-auto max-h-72 w-full select-none object-contain"
+                @error="imgFailed = true"
               />
             </button>
 
@@ -407,15 +434,15 @@ async function triggerReEnrich() {
   </DialogRoot>
 
   <!-- Mobile Swipeable Bottom Sheet (vaul-vue) -->
-  <DrawerRoot v-else v-model:open="isOpen" :dismissible="!app.lightboxItem">
+  <DrawerRoot v-else v-model:open="isOpen" :dismissible="!app.lightboxItem && !confirmDeleteOpen">
     <DrawerPortal>
       <DrawerOverlay class="fixed inset-0 z-[var(--z-drawer)] bg-black/40" />
       <DrawerContent
         class="sp-overlay fixed inset-x-0 bottom-0 z-[var(--z-drawer)] flex max-h-[88dvh] flex-col rounded-t-2xl pb-[env(safe-area-inset-bottom)] focus:outline-none"
         @close-auto-focus="onCloseAutoFocus"
-        @pointer-down-outside="preventWhenLightbox"
-        @interact-outside="preventWhenLightbox"
-        @escape-key-down="preventWhenLightbox"
+        @pointer-down-outside="preventWhenSubOverlay"
+        @interact-outside="preventWhenSubOverlay"
+        @escape-key-down="preventWhenSubOverlay"
       >
         <DrawerTitle class="sr-only">Item details</DrawerTitle>
         <div class="mx-auto mt-3 mb-2 h-1 w-10 shrink-0 rounded-full bg-[var(--border-strong)]" />
@@ -482,7 +509,7 @@ async function triggerReEnrich() {
 
           <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pt-4 pb-6">
             <button
-              v-if="item.media_url || item.thumb_url"
+              v-if="(item.media_url || item.thumb_url) && !imgFailed"
               type="button"
               aria-label="Zoom preview"
               class="block w-full overflow-hidden rounded-xl bg-[var(--bg-subtle)]"
@@ -493,6 +520,7 @@ async function triggerReEnrich() {
                 :alt="item.title || 'Saved preview'"
                 draggable="false"
                 class="block max-h-60 w-full select-none object-contain"
+                @error="imgFailed = true"
               />
             </button>
 
@@ -617,10 +645,10 @@ async function triggerReEnrich() {
   <AlertDialogRoot v-model:open="confirmDeleteOpen">
     <AlertDialogPortal>
       <AlertDialogOverlay
-        class="sp-backdrop fixed inset-0 z-[var(--z-modal)] bg-black/45 backdrop-blur-[1px]"
+        class="sp-backdrop fixed inset-0 z-[var(--z-popover)] bg-black/45 backdrop-blur-[1px]"
       />
       <AlertDialogContent
-        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
       >
         <AlertDialogTitle class="text-[16px] font-semibold text-balance">
           Delete this reference?
@@ -630,15 +658,17 @@ async function triggerReEnrich() {
         </AlertDialogDescription>
         <div class="mt-5 flex justify-end gap-2">
           <AlertDialogCancel
-            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
+            :disabled="deleting"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
           >
             Cancel
           </AlertDialogCancel>
           <AlertDialogAction
-            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger)] px-4 text-[13px] font-medium text-white"
+            :disabled="deleting"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white disabled:opacity-50"
             @click="confirmDelete"
           >
-            Delete
+            {{ deleting ? 'Deleting…' : 'Delete' }}
           </AlertDialogAction>
         </div>
       </AlertDialogContent>

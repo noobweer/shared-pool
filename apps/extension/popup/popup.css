@@ -18,6 +18,8 @@
 
   --focus-ring: light-dark(#0070cc, #58a6ff);
   --brand-fish: light-dark(#292524, #d6d3d1);
+  --danger: light-dark(#dc2626, #f87171);
+  --danger-tint: light-dark(rgba(220, 38, 38, 0.1), rgba(248, 113, 113, 0.16));
 
   --shadow-specular: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.12));
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -33,7 +35,8 @@ body {
   padding: 0;
   width: 324px;
   height: auto;
-  overflow: hidden;
+  max-height: 600px;
+  overflow-y: auto;
   background: var(--bg-elevated);
   color: var(--fg-primary);
   font-family: 'Onest Variable', 'Onest', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -264,6 +267,35 @@ button:focus-visible {
   display: none;
 }
 
+.loading-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 0;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+}
+
+.loading-box[hidden] {
+  display: none;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--border-hair);
+  border-top-color: var(--fg-primary);
+  animation: sp-spin 700ms linear infinite;
+}
+
+@keyframes sp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .result {
   display: flex;
   align-items: center;
@@ -276,15 +308,39 @@ button:focus-visible {
   color: var(--fg-primary);
 }
 
+.result.is-error {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
 .result[hidden] {
   display: none;
 }
 
 .result-text {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.result-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.status.is-error {
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pressable,
+  .spinner {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
 }
 
 .chip-btn {
