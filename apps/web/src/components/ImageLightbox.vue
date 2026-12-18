@@ -146,6 +146,12 @@ useEventListener(
   'keydown',
   (e: KeyboardEvent) => {
     if (!props.item) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      emit('close')
+      return
+    }
     if (e.key === '+' || e.key === '=') zoomBy(0.25)
     if (e.key === '-') zoomBy(-0.25)
     if (e.key === '0') resetView()

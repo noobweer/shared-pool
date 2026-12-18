@@ -450,7 +450,7 @@ async function triggerReEnrich() {
         <template v-if="item">
           <!-- Mobile Header: Open primary, quiet copy tag, right thumb gets safe Zoom / Re-tag / Close (NO Delete!) -->
           <div
-            class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-4 pt-1 pb-3"
+            class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-3.5 pt-1 pb-3"
           >
             <div class="flex min-w-0 items-center gap-1.5">
               <a
@@ -458,7 +458,7 @@ async function triggerReEnrich() {
                 :href="item.url"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="pressable sp-active-pill inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-[13.5px] font-medium"
+                class="pressable sp-active-pill inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13.5px] font-medium"
               >
                 <span>Open</span>
                 <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
@@ -467,7 +467,7 @@ async function triggerReEnrich() {
               <button
                 v-else-if="item.media_url"
                 type="button"
-                class="pressable sp-active-pill inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-[13.5px] font-medium"
+                class="pressable sp-active-pill inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13.5px] font-medium"
                 @click="emit('zoom', item)"
               >
                 <SolarFullScreenLinear aria-hidden="true" class="size-4" />
@@ -477,20 +477,20 @@ async function triggerReEnrich() {
               <button
                 type="button"
                 :aria-label="`Copy reference tag ${item.ref_tag}`"
-                class="pressable flex h-9 items-center gap-1.5 rounded-xl bg-[var(--bg-subtle)] px-2.5 font-mono text-[12px] text-[var(--fg-secondary)]"
+                class="pressable flex h-9 min-w-0 items-center gap-1.5 rounded-xl bg-[var(--bg-subtle)] px-2 font-mono text-[11.5px] text-[var(--fg-secondary)]"
                 @click="copyRef(item.ref_tag)"
               >
                 <SolarCheckCircleBoldDuotone
                   v-if="activeCopiedRef === item.ref_tag"
                   aria-hidden="true"
-                  class="size-4 text-[var(--focus-ring)]"
+                  class="size-3.5 shrink-0 text-[var(--focus-ring)]"
                 />
-                <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
-                <span>{{ item.ref_tag }}</span>
+                <SolarCopyLinear v-else aria-hidden="true" class="size-3.5 shrink-0" />
+                <span class="truncate">{{ item.ref_tag }}</span>
               </button>
             </div>
 
-            <div class="flex shrink-0 items-center gap-1">
+            <div class="flex shrink-0 items-center gap-0.5">
               <IconButton
                 v-if="item.url && item.media_url"
                 label="Zoom image"
