@@ -109,23 +109,38 @@ var trackingParams = map[string]bool{
 
 func CanonicalizeURL(raw string) (normalized string, canonical string, domain string, err error) {
 	trimmed := strings.TrimSpace(raw)
-	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+	if trimmed == "" {
+		return "", "", "", fmt.Errorf("empty url")
+	}
+	lowerRaw := strings.ToLower(trimmed)
+	// Reject explicit non-HTTP(S) schemes before falling back to https:// for bare domains.
+	if strings.Contains(lowerRaw, "://") {
+		if !strings.HasPrefix(lowerRaw, "http://") && !strings.HasPrefix(lowerRaw, "https://") {
+			return "", "", "", fmt.Errorf("unsupported scheme: %q", raw)
+		}
+	} else if strings.HasPrefix(lowerRaw, "javascript:") || strings.HasPrefix(lowerRaw, "data:") || strings.HasPrefix(lowerRaw, "file:") || strings.HasPrefix(lowerRaw, "vbscript:") {
+		return "", "", "", fmt.Errorf("unsupported scheme: %q", raw)
+	} else {
 		trimmed = "https://" + trimmed
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", "", "", fmt.Errorf("invalid url: %q", raw)
 	}
-	hostLower := strings.ToLower(u.Hostname())
-	if hostLower == "localhost" || strings.HasSuffix(hostLower, ".local") || strings.HasSuffix(hostLower, ".internal") {
+	hostLower := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
+	if hostLower == "" || hostLower == "localhost" || strings.HasSuffix(hostLower, ".local") || strings.HasSuffix(hostLower, ".internal") {
 		return "", "", "", ErrBlockedHost
 	}
-	if ip, parseErr := netip.ParseAddr(hostLower); parseErr == nil && !isPublicAddr(ip) {
-		return "", "", "", ErrBlockedHost
+	if ip, parseErr := netip.ParseAddr(hostLower); parseErr == nil {
+		if !isPublicAddr(ip) {
+			return "", "", "", ErrBlockedHost
+		}
+	} else if !strings.Contains(hostLower, ".") {
+		return "", "", "", fmt.Errorf("invalid host: %q", raw)
 	}
 
 	u.Host = strings.ToLower(u.Host)
-	domain = strings.TrimPrefix(u.Host, "www.")
+	domain = strings.TrimPrefix(hostLower, "www.")
 	normalized = u.String()
 
 	cu := *u
