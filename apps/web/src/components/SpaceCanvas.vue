@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Item, Section } from '@shared-pool/api-client'
-import { useEventListener } from '@vueuse/core'
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
@@ -18,6 +18,7 @@ import SolarInboxInLinear from '~icons/solar/inbox-in-linear'
 import SolarMagniferLinear from '~icons/solar/magnifer-linear'
 import SolarMagniferZoomInLinear from '~icons/solar/magnifer-zoom-in-linear'
 import SolarMagniferZoomOutLinear from '~icons/solar/magnifer-zoom-out-linear'
+import SolarMapLinear from '~icons/solar/map-linear'
 import SolarPenLinear from '~icons/solar/pen-linear'
 import SolarStarsMinimalisticLinear from '~icons/solar/stars-minimalistic-linear'
 import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
@@ -40,6 +41,8 @@ const app = useAppStore()
 const { activeCopiedRef, copyRef } = useCopyTag()
 
 const viewportRef = ref<HTMLElement | null>(null)
+const minimapRef = ref<HTMLElement | null>(null)
+const viewportSize = reactive({ width: 0, height: 0 })
 const camX = ref(0)
 const camY = ref(0)
 const zoom = ref(1)
@@ -49,9 +52,19 @@ let activePanPointerId: number | null = null
 let activeDragCleanup: (() => void) | null = null
 const canvasSearch = ref('')
 const highlightedId = ref<string | null>(null)
-const trayOpen = ref(true)
+const trayOpen = ref(typeof window !== 'undefined' ? window.innerWidth >= 768 : true)
+const minimapOpen = ref(false)
+const autoFramedSpaceId = ref<string | null>(null)
 const editingSectionId = ref<string | null>(null)
 const sectionTitleDraft = ref('')
+
+useResizeObserver(viewportRef, (entries) => {
+  const rect = entries[0]?.contentRect
+  if (rect) {
+    viewportSize.width = rect.width
+    viewportSize.height = rect.height
+  }
+})
 
 // Local mutable overlay positions during active drag (1:1 pointer tracking without API spam)
 const itemPosOverrides = reactive<
@@ -138,7 +151,25 @@ watch(
   (sid) => {
     Object.keys(itemPosOverrides).forEach((k) => delete itemPosOverrides[k])
     Object.keys(sectionPosOverrides).forEach((k) => delete sectionPosOverrides[k])
+    autoFramedSpaceId.value = null
     loadCamera(sid)
+  },
+  { immediate: true },
+)
+
+// Always teleport/frame directly onto the space's content when opening a Canvas
+watch(
+  [
+    () => props.spaceId,
+    () => placedItems.value.length,
+    () => props.sections.length,
+    () => viewportSize.width,
+  ],
+  ([sid, placedCount, secCount, vw]) => {
+    if (vw <= 0 || autoFramedSpaceId.value === sid) return
+    if (placedCount === 0 && secCount === 0) return
+    autoFramedSpaceId.value = sid
+    nextTick(() => fitAll(false))
   },
   { immediate: true },
 )
@@ -193,10 +224,11 @@ function zoomByCenter(factor: number) {
   zoomAtScreenPoint(zoom.value * factor, rect.left + rect.width / 2, rect.top + rect.height / 2)
 }
 
-function fitAll() {
+function fitAll(persist = true) {
   const el = viewportRef.value
   if (!el) return
   const rect = el.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -218,23 +250,132 @@ function fitAll() {
   }
 
   if (!Number.isFinite(minX)) {
-    camX.value = 60
+    camX.value = rect.width < 640 ? 24 : 60
     camY.value = 96
     zoom.value = 1
-    scheduleSaveCamera()
+    if (persist) scheduleSaveCamera()
     return
   }
 
-  const pad = 96
+  const padX = rect.width < 640 ? 24 : 88
+  const padTop = 84
+  const padBottom = 88
+  const availW = Math.max(160, rect.width - padX * 2)
+  const availH = Math.max(160, rect.height - padTop - padBottom)
   const contentW = Math.max(200, maxX - minX)
   const contentH = Math.max(200, maxY - minY)
-  const nextZ = clampZoom(
-    Math.min((rect.width - pad * 2) / contentW, (rect.height - pad * 2) / contentH, 1.15),
-  )
+  const nextZ = clampZoom(Math.min(availW / contentW, availH / contentH, 1.05))
   zoom.value = nextZ
-  camX.value = (rect.width - contentW * nextZ) / 2 - minX * nextZ
-  camY.value = (rect.height - contentH * nextZ) / 2 - minY * nextZ
+  camX.value = padX + (availW - contentW * nextZ) / 2 - minX * nextZ
+  camY.value = padTop + (availH - contentH * nextZ) / 2 - minY * nextZ
+  if (persist) scheduleSaveCamera()
+}
+
+// --- Interactive Minimap geometry & tap/drag camera teleport ---
+const MINIMAP_W = 196
+const MINIMAP_H = 128
+
+const minimapModel = computed(() => {
+  const vw = viewportSize.width || 390
+  const vh = viewportSize.height || 800
+  const vpWorld = {
+    x: -camX.value / zoom.value,
+    y: -camY.value / zoom.value,
+    w: vw / zoom.value,
+    h: vh / zoom.value,
+  }
+
+  let minX = vpWorld.x
+  let minY = vpWorld.y
+  let maxX = vpWorld.x + vpWorld.w
+  let maxY = vpWorld.y + vpWorld.h
+
+  const secRects = props.sections.map((s) => {
+    const r = getSectionRect(s)
+    minX = Math.min(minX, r.x)
+    minY = Math.min(minY, r.y)
+    maxX = Math.max(maxX, r.x + r.width)
+    maxY = Math.max(maxY, r.y + r.height)
+    return { id: s.id, x: r.x, y: r.y, w: r.width, h: r.height }
+  })
+
+  const itemRects = placedItems.value.map((it) => {
+    const r = getItemRect(it)
+    minX = Math.min(minX, r.x)
+    minY = Math.min(minY, r.y)
+    maxX = Math.max(maxX, r.x + r.w)
+    maxY = Math.max(maxY, r.y + 220)
+    return { id: it.id, x: r.x, y: r.y, w: r.w, h: 220 }
+  })
+
+  const margin = 180
+  minX -= margin
+  minY -= margin
+  maxX += margin
+  maxY += margin
+
+  const worldW = Math.max(400, maxX - minX)
+  const worldH = Math.max(300, maxY - minY)
+  const scale = Math.min((MINIMAP_W - 12) / worldW, (MINIMAP_H - 12) / worldH)
+  const offX = (MINIMAP_W - worldW * scale) / 2
+  const offY = (MINIMAP_H - worldH * scale) / 2
+
+  const mapRect = (r: { x: number; y: number; w: number; h: number }) => ({
+    x: offX + (r.x - minX) * scale,
+    y: offY + (r.y - minY) * scale,
+    w: Math.max(3, r.w * scale),
+    h: Math.max(3, r.h * scale),
+  })
+
+  return {
+    minX,
+    minY,
+    scale,
+    offX,
+    offY,
+    sections: secRects.map((s) => ({ id: s.id, ...mapRect(s) })),
+    items: itemRects.map((i) => ({ id: i.id, ...mapRect(i) })),
+    viewport: mapRect(vpWorld),
+  }
+})
+
+let minimapDragging = false
+function panFromMinimapEvent(e: PointerEvent) {
+  const el = minimapRef.value
+  const vpEl = viewportRef.value
+  if (!el || !vpEl) return
+  const rect = el.getBoundingClientRect()
+  const mx = e.clientX - rect.left
+  const my = e.clientY - rect.top
+  const m = minimapModel.value
+  const worldX = m.minX + (mx - m.offX) / m.scale
+  const worldY = m.minY + (my - m.offY) / m.scale
+  const vpRect = vpEl.getBoundingClientRect()
+  camX.value = vpRect.width / 2 - worldX * zoom.value
+  camY.value = vpRect.height / 2 - worldY * zoom.value
   scheduleSaveCamera()
+}
+
+function onMinimapPointerDown(e: PointerEvent) {
+  e.stopPropagation()
+  minimapDragging = true
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  panFromMinimapEvent(e)
+}
+
+function onMinimapPointerMove(e: PointerEvent) {
+  if (!minimapDragging) return
+  panFromMinimapEvent(e)
+}
+
+function onMinimapPointerEnd(e: PointerEvent) {
+  if (!minimapDragging) return
+  minimapDragging = false
+  try {
+    ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+  } catch {
+    // ignore
+  }
 }
 
 function focusItem(it: Item) {
@@ -280,13 +421,27 @@ function onWheel(e: WheelEvent) {
   }
 }
 
-// Panning from empty canvas background, Space+drag, or middle button
+// Panning (1-finger / bg / Space+drag / middle button) + native 2-finger pinch-to-zoom
 let panStartX = 0
 let panStartY = 0
 let panOrigX = 0
 let panOrigY = 0
+const touchPoints = new Map<number, { x: number; y: number }>()
+let pinchPrevDist = 0
 
 function onViewportPointerDown(e: PointerEvent) {
+  if (e.pointerType === 'touch') {
+    touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (touchPoints.size === 2) {
+      // Transition cleanly into 2-finger pinch zoom
+      isPanning.value = false
+      activePanPointerId = null
+      const pts = Array.from(touchPoints.values())
+      pinchPrevDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y)
+      return
+    }
+  }
+
   if (activePanPointerId !== null) return
   const target = e.target as HTMLElement
   const isBg = target === viewportRef.value || target.dataset.canvasBg === 'true'
@@ -303,12 +458,33 @@ function onViewportPointerDown(e: PointerEvent) {
 }
 
 function onViewportPointerMove(e: PointerEvent) {
+  if (e.pointerType === 'touch' && touchPoints.has(e.pointerId)) {
+    touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (touchPoints.size === 2) {
+      const pts = Array.from(touchPoints.values())
+      const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y)
+      if (pinchPrevDist > 10 && dist > 10) {
+        const midX = (pts[0]!.x + pts[1]!.x) / 2
+        const midY = (pts[0]!.y + pts[1]!.y) / 2
+        zoomAtScreenPoint(zoom.value * (dist / pinchPrevDist), midX, midY)
+      }
+      pinchPrevDist = dist
+      return
+    }
+  }
+
   if (!isPanning.value || e.pointerId !== activePanPointerId) return
   camX.value = panOrigX + (e.clientX - panStartX)
   camY.value = panOrigY + (e.clientY - panStartY)
 }
 
 function onViewportPointerEnd(e: PointerEvent) {
+  if (e.pointerType === 'touch') {
+    touchPoints.delete(e.pointerId)
+    if (touchPoints.size < 2) {
+      pinchPrevDist = 0
+    }
+  }
   if (!isPanning.value || e.pointerId !== activePanPointerId) return
   isPanning.value = false
   activePanPointerId = null
@@ -905,9 +1081,9 @@ function openExternal(url?: string) {
       </p>
     </div>
 
-    <!-- Floating Bottom-Left Zoom Pill (Freym style) -->
+    <!-- Desktop Bottom-Left Zoom Pill (hidden on mobile where pinch + minimap handle navigation) -->
     <div
-      class="sp-pill fixed bottom-4 left-4 z-[var(--z-chrome)] flex h-10 items-center gap-0.5 rounded-full px-1.5 sm:left-6"
+      class="sp-pill fixed bottom-4 left-6 z-[var(--z-chrome)] hidden h-10 items-center gap-0.5 rounded-full px-1.5 md:flex"
     >
       <IconButton label="Zoom out" size="sm" class="rounded-full" @click="zoomByCenter(0.8)">
         <SolarMagniferZoomOutLinear aria-hidden="true" class="size-4" />
@@ -920,57 +1096,155 @@ function openExternal(url?: string) {
       <IconButton label="Zoom in" size="sm" class="rounded-full" @click="zoomByCenter(1.25)">
         <SolarMagniferZoomInLinear aria-hidden="true" class="size-4" />
       </IconButton>
-      <IconButton label="Fit all" size="sm" class="rounded-full" @click="fitAll">
+      <IconButton label="Fit all" size="sm" class="rounded-full" @click="fitAll()">
         <SolarFullScreenSquareLinear aria-hidden="true" class="size-4" />
       </IconButton>
     </div>
 
-    <!-- Floating Bottom-Center Canvas Action & Search Dock -->
+    <!-- Collapsible Floating Interactive Minimap (tap/drag to navigate + quick Fit/Zoom) -->
     <div
-      class="sp-pill fixed bottom-4 left-1/2 z-[var(--z-chrome)] flex h-11 -translate-x-1/2 items-center gap-1.5 rounded-full px-2"
+      v-if="minimapOpen"
+      class="sp-overlay sp-pop-content fixed right-3 bottom-[calc(max(14px,env(safe-area-inset-bottom))+56px)] z-[var(--z-chrome)] overflow-hidden rounded-2xl p-2 md:right-6 md:bottom-[70px]"
+      @pointerdown.stop
     >
-      <IconButton
-        label="New section frame"
-        size="sm"
-        class="rounded-full"
-        @click="createSectionAtCenter"
-      >
-        <SolarAddFolderLinear aria-hidden="true" class="size-[18px]" />
-      </IconButton>
-
-      <div class="relative w-40 sm:w-52">
-        <label for="canvas-search-input" class="sr-only">Find on canvas</label>
-        <SolarMagniferLinear
-          aria-hidden="true"
-          class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--fg-muted)]"
-        />
-        <input
-          id="canvas-search-input"
-          v-model="canvasSearch"
-          type="search"
-          placeholder="Find on canvas…"
-          class="sp-field h-8 w-full rounded-full pr-7 pl-8 text-[12.5px] placeholder:text-[var(--fg-muted)]"
-          @keydown.enter="focusFirstSearchMatch"
-        />
-        <button
-          v-if="canvasSearch"
-          type="button"
-          aria-label="Clear canvas search"
-          class="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
-          @click="canvasSearch = ''"
-        >
-          <SolarCloseCircleLinear aria-hidden="true" class="size-3.5" />
-        </button>
+      <div class="mb-1.5 flex items-center justify-between gap-2 px-1">
+        <span class="text-[11px] font-medium text-[var(--fg-muted)]">Minimap</span>
+        <div class="flex items-center gap-0.5">
+          <IconButton
+            label="Zoom out"
+            size="sm"
+            class="size-7 rounded-lg"
+            @click="zoomByCenter(0.8)"
+          >
+            <SolarMagniferZoomOutLinear aria-hidden="true" class="size-3.5" />
+          </IconButton>
+          <IconButton
+            label="Zoom in"
+            size="sm"
+            class="size-7 rounded-lg"
+            @click="zoomByCenter(1.25)"
+          >
+            <SolarMagniferZoomInLinear aria-hidden="true" class="size-3.5" />
+          </IconButton>
+          <IconButton label="Fit all" size="sm" class="size-7 rounded-lg" @click="fitAll()">
+            <SolarFullScreenSquareLinear aria-hidden="true" class="size-3.5" />
+          </IconButton>
+        </div>
       </div>
 
-      <IconButton
-        label="AI Auto-organize canvas"
-        size="sm"
-        class="rounded-full"
-        @click="emit('openAutoOrganize')"
+      <div
+        ref="minimapRef"
+        role="application"
+        aria-label="Canvas minimap — tap or drag to pan"
+        class="relative cursor-crosshair touch-none overflow-hidden rounded-xl bg-[var(--bg-subtle)]"
+        :style="{ width: `${MINIMAP_W}px`, height: `${MINIMAP_H}px` }"
+        @pointerdown="onMinimapPointerDown"
+        @pointermove="onMinimapPointerMove"
+        @pointerup="onMinimapPointerEnd"
+        @pointercancel="onMinimapPointerEnd"
       >
-        <SolarStarsMinimalisticLinear aria-hidden="true" class="size-[18px]" />
-      </IconButton>
+        <!-- Sections -->
+        <div
+          v-for="s in minimapModel.sections"
+          :key="`mm-sec-${s.id}`"
+          class="pointer-events-none absolute rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-hover)]"
+          :style="{
+            left: `${s.x}px`,
+            top: `${s.y}px`,
+            width: `${s.w}px`,
+            height: `${s.h}px`,
+          }"
+        />
+        <!-- Placed items -->
+        <div
+          v-for="it in minimapModel.items"
+          :key="`mm-it-${it.id}`"
+          class="pointer-events-none absolute rounded-[2px] bg-[var(--fg-secondary)]/75"
+          :style="{
+            left: `${it.x}px`,
+            top: `${it.y}px`,
+            width: `${it.w}px`,
+            height: `${it.h}px`,
+          }"
+        />
+        <!-- Live viewport indicator -->
+        <div
+          class="pointer-events-none absolute rounded-[3px] border border-[var(--focus-ring)] bg-[var(--accent-tint)]"
+          :style="{
+            left: `${minimapModel.viewport.x}px`,
+            top: `${minimapModel.viewport.y}px`,
+            width: `${minimapModel.viewport.w}px`,
+            height: `${minimapModel.viewport.h}px`,
+          }"
+        />
+      </div>
+    </div>
+
+    <!-- Bottom Controls: Unified non-overlapping row on mobile; Center dock + Right minimap button on desktop -->
+    <div
+      class="pointer-events-none fixed inset-x-3 bottom-[max(14px,env(safe-area-inset-bottom))] z-[var(--z-chrome)] flex items-center gap-2 md:contents"
+    >
+      <!-- Canvas Action & Search Dock -->
+      <div
+        class="sp-pill pointer-events-auto flex h-11 min-w-0 flex-1 items-center gap-1.5 rounded-full px-2 md:fixed md:bottom-4 md:left-1/2 md:z-[var(--z-chrome)] md:w-auto md:flex-none md:-translate-x-1/2"
+      >
+        <IconButton
+          label="New section frame"
+          size="sm"
+          class="shrink-0 rounded-full"
+          @click="createSectionAtCenter"
+        >
+          <SolarAddFolderLinear aria-hidden="true" class="size-[18px]" />
+        </IconButton>
+
+        <div class="relative min-w-0 flex-1 md:w-52 md:flex-none">
+          <label for="canvas-search-input" class="sr-only">Find on canvas</label>
+          <SolarMagniferLinear
+            aria-hidden="true"
+            class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--fg-muted)]"
+          />
+          <input
+            id="canvas-search-input"
+            v-model="canvasSearch"
+            type="search"
+            placeholder="Find on canvas…"
+            class="sp-field h-8 w-full rounded-full pr-7 pl-8 text-[12.5px] placeholder:text-[var(--fg-muted)]"
+            @keydown.enter="focusFirstSearchMatch"
+          />
+          <button
+            v-if="canvasSearch"
+            type="button"
+            aria-label="Clear canvas search"
+            class="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+            @click="canvasSearch = ''"
+          >
+            <SolarCloseCircleLinear aria-hidden="true" class="size-3.5" />
+          </button>
+        </div>
+
+        <IconButton
+          label="AI Auto-organize canvas"
+          size="sm"
+          class="shrink-0 rounded-full"
+          @click="emit('openAutoOrganize')"
+        >
+          <SolarStarsMinimalisticLinear aria-hidden="true" class="size-[18px]" />
+        </IconButton>
+      </div>
+
+      <!-- Minimap Toggle Pill (right side on both mobile & desktop) -->
+      <div
+        class="sp-pill pointer-events-auto flex h-11 shrink-0 items-center rounded-full px-1 md:fixed md:right-6 md:bottom-4 md:z-[var(--z-chrome)]"
+      >
+        <IconButton
+          :label="minimapOpen ? 'Hide minimap' : 'Show minimap'"
+          :active="minimapOpen"
+          class="rounded-full"
+          @click="minimapOpen = !minimapOpen"
+        >
+          <SolarMapLinear aria-hidden="true" class="size-[19px]" />
+        </IconButton>
+      </div>
     </div>
 
     <!-- Collapsible Floating Unplaced Tray (right side) -->

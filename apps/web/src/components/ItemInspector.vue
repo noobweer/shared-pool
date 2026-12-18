@@ -422,7 +422,9 @@ async function triggerReEnrich() {
 
         <template v-if="item">
           <!-- Mobile Header: Open primary, quiet copy tag, right thumb gets safe Zoom / Re-tag / Close (NO Delete!) -->
-          <div class="flex items-center justify-between gap-2 px-4 py-2">
+          <div
+            class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-4 pt-1 pb-3"
+          >
             <div class="flex min-w-0 items-center gap-1.5">
               <a
                 v-if="item.url"
@@ -478,7 +480,7 @@ async function triggerReEnrich() {
             </div>
           </div>
 
-          <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pb-6">
+          <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pt-4 pb-6">
             <button
               v-if="item.media_url || item.thumb_url"
               type="button"
