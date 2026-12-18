@@ -1,0 +1,23 @@
+{
+  "name": "shared-pool",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "bun --cwd apps/web dev",
+    "build:web": "bun --cwd apps/web build",
+    "typecheck:web": "bun --cwd apps/web typecheck",
+    "gen:api": "bun --cwd packages/api-client generate",
+    "lint": "oxlint apps/web/src packages/api-client/src",
+    "fmt": "oxfmt apps/web/src packages/api-client/src",
+    "fmt:check": "oxfmt --check apps/web/src packages/api-client/src",
+    "prepare": "lefthook install"
+  },
+  "devDependencies": {
+    "lefthook": "^1.11.13",
+    "oxfmt": "latest",
+    "oxlint": "latest"
+  }
+}

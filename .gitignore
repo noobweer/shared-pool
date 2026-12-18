@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.bun/
+
+# Build outputs
+dist/
+build/
+*.exe
+apps/server/bin/
+apps/server/tmp/
+
+# Local runtime & secrets
+.env
+.env.local
+.env.*.local
+data/
+media/
+
+# Generated artifacts (re-generated via scripts)
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/

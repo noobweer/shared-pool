@@ -1,0 +1,13 @@
+pre-commit:
+  parallel: true
+  commands:
+    web-lint:
+      glob: "*.{ts,tsx,vue,js,mjs}"
+      run: bun run lint
+    web-fmt:
+      glob: "*.{ts,tsx,vue,js,mjs,css,json}"
+      run: bun run fmt:check
+    go-vet:
+      root: apps/server
+      glob: "*.go"
+      run: go vet ./...
