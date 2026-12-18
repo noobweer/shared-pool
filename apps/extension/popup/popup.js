@@ -50,6 +50,13 @@ async function getConfig() {
 function showView(name) {
   settingsView.hidden = name !== 'settings'
   captureView.hidden = name !== 'capture'
+  toggleSettingsBtn.hidden = !isConfigured
+  if (isConfigured) {
+    const inSettings = name === 'settings'
+    toggleSettingsBtn.textContent = inSettings ? '✕' : '⚙'
+    toggleSettingsBtn.title = inSettings ? 'Back to save' : 'Connection settings'
+    toggleSettingsBtn.setAttribute('aria-label', toggleSettingsBtn.title)
+  }
 }
 
 async function loadSpaces(cfg) {
