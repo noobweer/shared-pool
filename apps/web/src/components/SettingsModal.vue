@@ -6,7 +6,7 @@ import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
 import { useTheme, type ThemePreference } from '@/composables/useTheme'
-import { api } from '@/lib/api'
+import { API_BASE_URL, api } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarCopyLinear from '~icons/solar/copy-linear'
 import SolarKeyLinear from '~icons/solar/key-linear'
@@ -103,7 +103,10 @@ async function handleLogout() {
   emit('logout')
 }
 
-const mcpEndpoint = computed(() => `${window.location.origin.replace(':5173', ':8080')}/mcp`)
+const mcpEndpoint = computed(() => {
+  const base = API_BASE_URL || window.location.origin.replace(':5173', ':8080')
+  return `${base}/mcp`
+})
 
 const mcpSetupPrompt = computed(() => {
   const tok = revealedToken.value || '<YOUR_API_TOKEN>'

@@ -1,6 +1,6 @@
 import type { Item } from '@shared-pool/api-client'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
 export type ItemKindFilter = 'all' | 'web' | 'pinterest' | 'x' | 'reddit' | 'youtube' | 'image'
 export type ViewMode = 'list' | 'canvas'
@@ -22,6 +22,18 @@ export const useAppStore = defineStore('app', () => {
   const createSpaceOpen = ref(false)
   const triageOpen = ref(false)
   const autoOrganizeOpen = ref(false)
+
+  const hasOpenOverlay = computed(
+    () =>
+      selectedItemId.value !== null ||
+      lightboxItem.value !== null ||
+      quickAddOpen.value ||
+      commandOpen.value ||
+      settingsOpen.value ||
+      createSpaceOpen.value ||
+      triageOpen.value ||
+      autoOrganizeOpen.value,
+  )
 
   function selectSpace(spaceId: string) {
     activeSpaceId.value = spaceId
@@ -48,6 +60,23 @@ export const useAppStore = defineStore('app', () => {
     selectedItemId.value = null
   }
 
+  function reset() {
+    activeSpaceId.value = 'all'
+    viewMode.value = 'list'
+    activeKind.value = 'all'
+    activeTag.value = null
+    searchQuery.value = ''
+    selectedItemId.value = null
+    lightboxItem.value = null
+    quickAddOpen.value = false
+    quickAddInitialUrl.value = ''
+    commandOpen.value = false
+    settingsOpen.value = false
+    createSpaceOpen.value = false
+    triageOpen.value = false
+    autoOrganizeOpen.value = false
+  }
+
   return {
     activeSpaceId,
     viewMode,
@@ -63,10 +92,12 @@ export const useAppStore = defineStore('app', () => {
     createSpaceOpen,
     triageOpen,
     autoOrganizeOpen,
+    hasOpenOverlay,
     selectSpace,
     setViewMode,
     openQuickAdd,
     openItem,
     closeItem,
+    reset,
   }
 })

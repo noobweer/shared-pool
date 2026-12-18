@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Item, Space } from '@shared-pool/api-client'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
 import SpaceSelect from '@/components/ui/SpaceSelect.vue'
@@ -39,19 +39,27 @@ const previewSrc = ref('')
 const loading = ref(false)
 const duplicateItem = ref<Item | null>(null)
 
+function revokePreview() {
+  if (previewSrc.value) {
+    URL.revokeObjectURL(previewSrc.value)
+    previewSrc.value = ''
+  }
+}
+
 watch(
   () => props.open,
   (isOpen) => {
-    if (!isOpen) return
+    if (!isOpen) {
+      revokePreview()
+      selectedFile.value = null
+      return
+    }
     url.value = props.initialUrl || ''
     userNote.value = ''
     tagsInput.value = ''
     duplicateItem.value = null
     selectedFile.value = null
-    if (previewSrc.value) {
-      URL.revokeObjectURL(previewSrc.value)
-      previewSrc.value = ''
-    }
+    revokePreview()
     tab.value = 'url'
     const inbox = props.spaces.find((s) => s.is_inbox)
     spaceId.value =
@@ -60,6 +68,10 @@ watch(
         : (inbox?.id ?? props.spaces[0]?.id ?? '')
   },
 )
+
+onBeforeUnmount(() => {
+  revokePreview()
+})
 
 function pickFile(file: File | undefined) {
   if (!file || !file.type.startsWith('image/')) return

@@ -1,6 +1,15 @@
 import { createPoolClient, type Item } from '@shared-pool/api-client'
 
-export const api = createPoolClient('')
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+
+export const api = createPoolClient(API_BASE_URL)
+
+export function resolveMediaUrl(path?: string | null): string {
+  if (!path) return ''
+  if (/^(https?:|data:|blob:)/i.test(path)) return path
+  if (!API_BASE_URL) return path
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
+}
 
 export async function uploadImageItem(payload: {
   file: File
@@ -16,7 +25,7 @@ export async function uploadImageItem(payload: {
   if (payload.userNote) form.append('user_note', payload.userNote)
   if (payload.tags?.length) form.append('tags', payload.tags.join(','))
 
-  const res = await fetch('/api/v1/items/upload', {
+  const res = await fetch(`${API_BASE_URL}/api/v1/items/upload`, {
     method: 'POST',
     credentials: 'include',
     body: form,

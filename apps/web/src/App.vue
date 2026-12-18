@@ -127,8 +127,26 @@ const sectionsQuery = useQuery({
   },
 })
 
+const canvasItemsQuery = useQuery({
+  queryKey: computed(() => ['canvas-items', app.activeSpaceId]),
+  enabled: computed(() => currentUser.value !== null && app.activeSpaceId !== 'all'),
+  queryFn: async () => {
+    const { data, error } = await api.GET('/api/v1/items', {
+      params: {
+        query: {
+          space_id: app.activeSpaceId,
+          limit: 200,
+        },
+      },
+    })
+    if (error) throw error
+    return data.items
+  },
+})
+
 const spaces = computed(() => spacesQuery.data.value ?? [])
 const items = computed(() => itemsQuery.data.value ?? [])
+const canvasItems = computed(() => canvasItemsQuery.data.value ?? [])
 const tags = computed(() => tagsQuery.data.value ?? [])
 const sections = computed(() => sectionsQuery.data.value ?? [])
 
@@ -136,16 +154,46 @@ const activeSpace = computed(() => spaces.value.find((s) => s.id === app.activeS
 
 const totalItems = computed(() => spaces.value.reduce((acc, s) => acc + s.item_count, 0))
 
-const selectedItem = computed(() => {
+const localSelectedItem = computed(() => {
   if (!app.selectedItemId) return null
-  return items.value.find((i) => i.id === app.selectedItemId) ?? null
+  return (
+    items.value.find((i) => i.id === app.selectedItemId) ??
+    canvasItems.value.find((i) => i.id === app.selectedItemId) ??
+    null
+  )
 })
+
+const fallbackItemQuery = useQuery({
+  queryKey: computed(() => ['item', app.selectedItemId]),
+  enabled: computed(
+    () =>
+      currentUser.value !== null && app.selectedItemId !== null && localSelectedItem.value === null,
+  ),
+  queryFn: async () => {
+    if (!app.selectedItemId) return null
+    const { data, error } = await api.GET('/api/v1/items/{id}', {
+      params: { path: { id: app.selectedItemId } },
+    })
+    if (error) throw error
+    return data.item
+  },
+})
+
+const selectedItem = computed(() => localSelectedItem.value ?? fallbackItemQuery.data.value ?? null)
 
 function invalidateLibrary() {
   queryClient.invalidateQueries({ queryKey: ['items'] })
+  queryClient.invalidateQueries({ queryKey: ['canvas-items'] })
+  queryClient.invalidateQueries({ queryKey: ['item'] })
   queryClient.invalidateQueries({ queryKey: ['spaces'] })
   queryClient.invalidateQueries({ queryKey: ['tags'] })
   queryClient.invalidateQueries({ queryKey: ['sections'] })
+}
+
+function handleLogout() {
+  currentUser.value = null
+  queryClient.clear()
+  app.reset()
 }
 
 function onAuthenticated(user: User) {
@@ -174,7 +222,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
     return
   }
   if (!isEditableTarget(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    if (e.key.toLowerCase() === 'n') {
+    if (e.key.toLowerCase() === 'n' && !app.hasOpenOverlay) {
       e.preventDefault()
       app.openQuickAdd()
     }
@@ -183,7 +231,7 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
 
 // Global Ctrl+V quick capture (URL or screenshot) without ever blocking input paste
 useEventListener(window, 'paste', async (e: ClipboardEvent) => {
-  if (!currentUser.value || isEditableTarget(e.target) || app.quickAddOpen) return
+  if (!currentUser.value || isEditableTarget(e.target) || app.hasOpenOverlay) return
 
   const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
   if (files.length > 0 && files[0]) {
@@ -285,7 +333,8 @@ async function handleDrop(e: DragEvent) {
     <!-- Main Pool Workspace -->
     <div
       v-else
-      class="relative min-h-dvh pb-16"
+      class="relative min-h-dvh"
+      :class="app.viewMode === 'canvas' ? 'h-dvh overflow-hidden' : 'pb-16'"
       @dragenter="handleDragEnter"
       @dragover="handleDragOver"
       @dragleave="handleDragLeave"
@@ -305,7 +354,7 @@ async function handleDrop(e: DragEvent) {
         v-if="app.viewMode === 'canvas' && activeSpace"
         :space-id="activeSpace.id"
         :space-name="activeSpace.name"
-        :items="items"
+        :items="canvasItems"
         :sections="sections"
         :selected-item-id="app.selectedItemId"
         @open-item="app.openItem($event)"
@@ -445,11 +494,7 @@ async function handleDrop(e: DragEvent) {
         @select-item="(it: Item) => app.openItem(it.id)"
       />
 
-      <SettingsModal
-        v-model:open="app.settingsOpen"
-        :user="currentUser"
-        @logout="currentUser = null"
-      />
+      <SettingsModal v-model:open="app.settingsOpen" :user="currentUser" @logout="handleLogout" />
 
       <CreateSpaceModal v-model:open="app.createSpaceOpen" @created="onSpaceCreated" />
 
@@ -464,7 +509,7 @@ async function handleDrop(e: DragEvent) {
         v-model:open="app.autoOrganizeOpen"
         :space-id="activeSpace.id"
         :space-name="activeSpace.name"
-        :items="items"
+        :items="canvasItems"
         :sections="sections"
         @applied="invalidateLibrary()"
       />

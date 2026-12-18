@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { AutoOrganizePlan, Item, Section } from '@shared-pool/api-client'
+import { useQueryClient } from '@tanstack/vue-query'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
@@ -21,11 +22,13 @@ const emit = defineEmits<{
   applied: []
 }>()
 
+const queryClient = useQueryClient()
 const onlyUnplaced = ref(true)
 const loading = ref(false)
 const applying = ref(false)
 const plan = ref<AutoOrganizePlan | null>(null)
 const hasUnplaced = computed(() => props.items.some((i) => !i.canvas_placed))
+let suppressModeWatch = false
 
 async function generatePlan() {
   if (!props.spaceId || props.spaceId === 'all') return
@@ -50,7 +53,9 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      suppressModeWatch = true
       onlyUnplaced.value = true
+      suppressModeWatch = false
       if (hasUnplaced.value) {
         generatePlan()
       } else {
@@ -61,13 +66,12 @@ watch(
 )
 
 watch(onlyUnplaced, () => {
-  if (props.open) {
-    if (onlyUnplaced.value && !hasUnplaced.value) {
-      plan.value = null
-      return
-    }
-    generatePlan()
+  if (!props.open || suppressModeWatch) return
+  if (onlyUnplaced.value && !hasUnplaced.value) {
+    plan.value = null
+    return
   }
+  generatePlan()
 })
 
 function itemTitle(id: string) {
@@ -119,7 +123,10 @@ async function applyPlan() {
           await api.POST('/api/v1/canvas/batch', {
             body: { items: prevItems, sections: prevSections },
           })
-          emit('applied')
+          queryClient.invalidateQueries({ queryKey: ['items'] })
+          queryClient.invalidateQueries({ queryKey: ['canvas-items'] })
+          queryClient.invalidateQueries({ queryKey: ['sections'] })
+          queryClient.invalidateQueries({ queryKey: ['spaces'] })
           toast.success('Layout restored')
         },
       },

@@ -1,5 +1,5 @@
-import { useEventListener, usePreferredDark } from '@vueuse/core'
-import { computed, ref } from 'vue'
+import { usePreferredDark } from '@vueuse/core'
+import { computed, ref, watchEffect } from 'vue'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 
@@ -16,11 +16,19 @@ function readStored(): ThemePreference {
 }
 
 const preference = ref<ThemePreference>(readStored())
+let storageListenerBound = false
 
-function syncMeta(pref: ThemePreference) {
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
-  if (!meta) return
-  meta.content = pref === 'system' ? 'light dark' : pref
+function syncMeta(pref: ThemePreference, resolved: 'light' | 'dark') {
+  const colorSchemeMeta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+  if (colorSchemeMeta) {
+    colorSchemeMeta.content = pref === 'system' ? 'light dark' : pref
+  }
+  const themeColor = resolved === 'dark' ? '#0e0e10' : '#f8f8f9'
+  document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
+    if (!m.media || (pref !== 'system' && m.media.includes(resolved))) {
+      m.content = themeColor
+    }
+  })
 }
 
 export function useTheme() {
@@ -31,6 +39,21 @@ export function useTheme() {
       return prefersDark.value ? 'dark' : 'light'
     }
     return preference.value
+  })
+
+  if (typeof window !== 'undefined' && !storageListenerBound) {
+    storageListenerBound = true
+    window.addEventListener('storage', (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY) {
+        preference.value = readStored()
+      }
+    })
+  }
+
+  watchEffect(() => {
+    if (typeof document !== 'undefined') {
+      syncMeta(preference.value, resolvedTheme.value)
+    }
   })
 
   function setTheme(next: ThemePreference) {
@@ -44,7 +67,6 @@ export function useTheme() {
     } catch {
       // ignore storage errors
     }
-    syncMeta(next)
   }
 
   // Modern Web Guidance 2-state chrome toggle: flips rendered scheme; reverts to system when matching OS
@@ -53,13 +75,6 @@ export function useTheme() {
     const osScheme = prefersDark.value ? 'dark' : 'light'
     setTheme(target === osScheme ? 'system' : target)
   }
-
-  useEventListener(window, 'storage', (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) {
-      preference.value = readStored()
-      syncMeta(preference.value)
-    }
-  })
 
   return {
     preference,

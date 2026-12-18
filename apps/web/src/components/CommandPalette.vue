@@ -2,11 +2,11 @@
 import type { Item, Space } from '@shared-pool/api-client'
 import { useDebounceFn } from '@vueuse/core'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useCopyTag } from '@/composables/useCopyTag'
 import { useTheme } from '@/composables/useTheme'
-import { api } from '@/lib/api'
+import { api, resolveMediaUrl } from '@/lib/api'
 import { useAppStore } from '@/stores/app'
 import SolarAddCircleLinear from '~icons/solar/add-circle-linear'
 import SolarCopyLinear from '~icons/solar/copy-linear'
@@ -30,25 +30,44 @@ const { toggleTheme } = useTheme()
 const query = ref('')
 const results = ref<Item[]>([])
 const loading = ref(false)
+const activeIndex = ref(0)
+let searchAbort: AbortController | null = null
 
 const runSearch = useDebounceFn(async (q: string) => {
+  searchAbort?.abort()
+  const controller = new AbortController()
+  searchAbort = controller
   loading.value = true
   try {
     const { data } = await api.GET('/api/v1/items', {
       params: { query: { q: q.trim() || undefined, limit: 12 } },
+      signal: controller.signal,
     })
+    if (controller.signal.aborted) return
     results.value = data?.items ?? []
+    activeIndex.value = 0
+  } catch {
+    // ignore aborted search requests
   } finally {
-    loading.value = false
+    if (searchAbort === controller) {
+      loading.value = false
+    }
   }
 }, 140)
+
+onBeforeUnmount(() => {
+  searchAbort?.abort()
+})
 
 watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
       query.value = ''
+      activeIndex.value = 0
       runSearch('')
+    } else {
+      searchAbort?.abort()
     }
   },
 )
@@ -66,6 +85,23 @@ function pickSpace(id: string) {
   app.selectSpace(id)
   emit('update:open', false)
 }
+
+function onInputKeydown(e: KeyboardEvent) {
+  if (results.value.length === 0) return
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    activeIndex.value = (activeIndex.value + 1) % results.value.length
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    activeIndex.value = (activeIndex.value - 1 + results.value.length) % results.value.length
+  } else if (e.key === 'Enter') {
+    const picked = results.value[activeIndex.value]
+    if (picked) {
+      e.preventDefault()
+      pickItem(picked)
+    }
+  }
+}
 </script>
 
 <template>
@@ -79,13 +115,18 @@ function pickSpace(id: string) {
         <DialogTitle class="sr-only">Command palette</DialogTitle>
 
         <div class="flex items-center gap-2.5 border-b border-[var(--border-hair)] px-3.5 py-2.5">
-          <SolarMagniferLinear class="size-4 text-[var(--fg-muted)]" />
+          <label for="command-palette-search" class="sr-only">
+            Search saved references, tags, notes, or spaces
+          </label>
+          <SolarMagniferLinear aria-hidden="true" class="size-4 text-[var(--fg-muted)]" />
           <input
+            id="command-palette-search"
             v-model="query"
             type="text"
             autofocus
             placeholder="Search saved references, tags, notes, or spaces…"
             class="w-full bg-transparent text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+            @keydown="onInputKeydown"
           />
           <kbd class="sp-kbd">Esc</kbd>
         </div>
@@ -97,9 +138,11 @@ function pickSpace(id: string) {
               {{ query.trim() ? 'Matches' : 'Recent saves' }}
             </div>
             <div
-              v-for="item in results"
+              v-for="(item, idx) in results"
               :key="item.id"
-              class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 hover:bg-[var(--bg-hover)]"
+              class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 transition-colors"
+              :class="idx === activeIndex ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'"
+              @mouseenter="activeIndex = idx"
             >
               <button
                 type="button"
@@ -108,7 +151,7 @@ function pickSpace(id: string) {
               >
                 <img
                   v-if="item.thumb_url"
-                  :src="item.thumb_url"
+                  :src="resolveMediaUrl(item.thumb_url)"
                   alt=""
                   class="size-8 shrink-0 rounded-lg object-cover"
                 />
@@ -181,7 +224,7 @@ function pickSpace(id: string) {
               "
             >
               <span class="flex items-center gap-2">
-                <SolarAddCircleLinear class="size-4" />
+                <SolarAddCircleLinear aria-hidden="true" class="size-4" />
                 <span>Add new link or image</span>
               </span>
               <kbd class="sp-kbd">N</kbd>
@@ -195,7 +238,7 @@ function pickSpace(id: string) {
               "
             >
               <span class="flex items-center gap-2">
-                <SolarMoonLinear class="size-4" />
+                <SolarMoonLinear aria-hidden="true" class="size-4" />
                 <span>Toggle dark / light theme</span>
               </span>
             </button>

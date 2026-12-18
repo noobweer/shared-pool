@@ -30,7 +30,7 @@
 
   --fg-primary: light-dark(#141416, #f4f4f6);
   --fg-secondary: light-dark(#52525b, #a8a8b3);
-  --fg-muted: light-dark(#71717a, #7d7d87);
+  --fg-muted: light-dark(#64646d, #8d8d98);
   --fg-inverse: light-dark(#ffffff, #101012);
 
   --focus-ring: light-dark(#0070cc, #58a6ff);
@@ -63,6 +63,7 @@
   --z-modal: 40;
   --z-popover: 50;
   --z-toast: 60;
+  --z-lightbox: 70;
 }
 
 @layer base {
@@ -194,9 +195,10 @@
   opacity: 1;
 }
 
-@media (hover: none) {
-  .sp-card-actions {
-    opacity: 1;
+@media (hover: none), (pointer: coarse) {
+  .sp-card-actions,
+  .sp-sec-actions {
+    opacity: 1 !important;
   }
 }
 

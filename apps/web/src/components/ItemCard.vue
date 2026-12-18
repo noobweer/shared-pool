@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useCopyTag } from '@/composables/useCopyTag'
+import { resolveMediaUrl } from '@/lib/api'
 import SolarArrowRightUpLinear from '~icons/solar/arrow-right-up-linear'
 import SolarCheckCircleBoldDuotone from '~icons/solar/check-circle-bold-duotone'
 import SolarCopyLinear from '~icons/solar/copy-linear'
@@ -55,7 +56,7 @@ function openExternal() {
         class="relative w-full overflow-hidden bg-[var(--bg-subtle)]"
       >
         <img
-          :src="item.thumb_url || item.media_url"
+          :src="resolveMediaUrl(item.thumb_url || item.media_url)"
           :alt="item.title || 'Saved reference preview'"
           :width="item.media_width || undefined"
           :height="item.media_height || undefined"
@@ -105,10 +106,20 @@ function openExternal() {
       </div>
     </button>
 
-    <!-- Sibling floating icon-only controls (reachable via hover, keyboard Tab, and touch) -->
+    <!-- Sibling floating icon-only controls: Open source primary, Copy ref secondary -->
     <div
       class="sp-card-actions absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/92 p-1 backdrop-blur-md shadow-[var(--shadow-pill)]"
     >
+      <IconButton
+        v-if="item.url"
+        label="Open link in new tab"
+        size="sm"
+        class="sp-active-pill rounded-lg"
+        @click="openExternal"
+      >
+        <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
+      </IconButton>
+
       <IconButton
         :label="isCopied ? 'Copied' : `Copy ${item.ref_tag}`"
         size="sm"
@@ -121,16 +132,6 @@ function openExternal() {
           class="size-4 text-[var(--focus-ring)]"
         />
         <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
-      </IconButton>
-
-      <IconButton
-        v-if="item.url"
-        label="Open link in new tab"
-        size="sm"
-        class="rounded-lg"
-        @click="openExternal"
-      >
-        <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
       </IconButton>
     </div>
   </article>

@@ -6,7 +6,8 @@ import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useCopyTag } from '@/composables/useCopyTag'
-import { api } from '@/lib/api'
+import { api, resolveMediaUrl } from '@/lib/api'
+import { useAppStore } from '@/stores/app'
 import SolarAddFolderLinear from '~icons/solar/add-folder-linear'
 import SolarArrowRightUpLinear from '~icons/solar/arrow-right-up-linear'
 import SolarCheckCircleBoldDuotone from '~icons/solar/check-circle-bold-duotone'
@@ -17,6 +18,7 @@ import SolarInboxInLinear from '~icons/solar/inbox-in-linear'
 import SolarMagniferLinear from '~icons/solar/magnifer-linear'
 import SolarMagniferZoomInLinear from '~icons/solar/magnifer-zoom-in-linear'
 import SolarMagniferZoomOutLinear from '~icons/solar/magnifer-zoom-out-linear'
+import SolarPenLinear from '~icons/solar/pen-linear'
 import SolarStarsMinimalisticLinear from '~icons/solar/stars-minimalistic-linear'
 import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
 
@@ -34,6 +36,7 @@ const emit = defineEmits<{
   openAutoOrganize: []
 }>()
 
+const app = useAppStore()
 const { activeCopiedRef, copyRef } = useCopyTag()
 
 const viewportRef = ref<HTMLElement | null>(null)
@@ -42,6 +45,8 @@ const camY = ref(0)
 const zoom = ref(1)
 const spaceHeld = ref(false)
 const isPanning = ref(false)
+let activePanPointerId: number | null = null
+let activeDragCleanup: (() => void) | null = null
 const canvasSearch = ref('')
 const highlightedId = ref<string | null>(null)
 const trayOpen = ref(true)
@@ -140,7 +145,27 @@ watch(
 
 onBeforeUnmount(() => {
   if (camSaveTimer) clearTimeout(camSaveTimer)
+  activeDragCleanup?.()
+  activeDragCleanup = null
 })
+
+watch(
+  () => props.items,
+  () => {
+    if (!activeDragCleanup) {
+      Object.keys(itemPosOverrides).forEach((k) => delete itemPosOverrides[k])
+    }
+  },
+)
+
+watch(
+  () => props.sections,
+  () => {
+    if (!activeDragCleanup) {
+      Object.keys(sectionPosOverrides).forEach((k) => delete sectionPosOverrides[k])
+    }
+  },
+)
 
 function clampZoom(z: number) {
   return Math.min(Math.max(z, 0.2), 2.5)
@@ -234,15 +259,23 @@ function focusFirstSearchMatch() {
 }
 
 // Wheel: Ctrl/Meta + wheel or pinch zooms; plain wheel/trackpad pans
+function normalizeWheelDelta(delta: number, mode: number): number {
+  if (mode === 1) return delta * 16 // DOM_DELTA_LINE (Firefox)
+  if (mode === 2) return delta * 400 // DOM_DELTA_PAGE
+  return delta
+}
+
 function onWheel(e: WheelEvent) {
+  const dx = normalizeWheelDelta(e.deltaX, e.deltaMode)
+  const dy = normalizeWheelDelta(e.deltaY, e.deltaMode)
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault()
-    const factor = Math.exp(-e.deltaY * 0.004)
+    const factor = Math.exp(-dy * 0.004)
     zoomAtScreenPoint(zoom.value * factor, e.clientX, e.clientY)
   } else {
     e.preventDefault()
-    camX.value -= e.deltaX
-    camY.value -= e.deltaY
+    camX.value -= dx
+    camY.value -= dy
     scheduleSaveCamera()
   }
 }
@@ -254,10 +287,12 @@ let panOrigX = 0
 let panOrigY = 0
 
 function onViewportPointerDown(e: PointerEvent) {
+  if (activePanPointerId !== null) return
   const target = e.target as HTMLElement
   const isBg = target === viewportRef.value || target.dataset.canvasBg === 'true'
   if (e.button === 1 || (e.button === 0 && (spaceHeld.value || isBg))) {
     e.preventDefault()
+    activePanPointerId = e.pointerId
     isPanning.value = true
     panStartX = e.clientX
     panStartY = e.clientY
@@ -268,14 +303,15 @@ function onViewportPointerDown(e: PointerEvent) {
 }
 
 function onViewportPointerMove(e: PointerEvent) {
-  if (!isPanning.value) return
+  if (!isPanning.value || e.pointerId !== activePanPointerId) return
   camX.value = panOrigX + (e.clientX - panStartX)
   camY.value = panOrigY + (e.clientY - panStartY)
 }
 
-function onViewportPointerUp(e: PointerEvent) {
-  if (!isPanning.value) return
+function onViewportPointerEnd(e: PointerEvent) {
+  if (!isPanning.value || e.pointerId !== activePanPointerId) return
   isPanning.value = false
+  activePanPointerId = null
   try {
     viewportRef.value?.releasePointerCapture(e.pointerId)
   } catch {
@@ -284,14 +320,15 @@ function onViewportPointerUp(e: PointerEvent) {
   scheduleSaveCamera()
 }
 
-// Space-to-pan (never armed while editing text; cleared on blur)
+// Space-to-pan (never armed while editing text or inside overlays; cleared on blur)
 function isEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
 }
 
 useEventListener(window, 'keydown', (e: KeyboardEvent) => {
-  if (e.code === 'Space' && !isEditable(e.target)) {
+  if (e.code === 'Space' && !isEditable(e.target) && !app.hasOpenOverlay) {
+    e.preventDefault()
     spaceHeld.value = true
   }
 })
@@ -301,6 +338,9 @@ useEventListener(window, 'keyup', (e: KeyboardEvent) => {
 useEventListener(window, 'blur', () => {
   spaceHeld.value = false
   isPanning.value = false
+  activePanPointerId = null
+  activeDragCleanup?.()
+  activeDragCleanup = null
 })
 
 // --- Card dragging (1:1 pointer tracking + section auto-assignment) ---
@@ -317,17 +357,31 @@ function findContainingSection(cx: number, cy: number): Section | null {
 }
 
 function onCardPointerDown(e: PointerEvent, it: Item) {
-  if (e.button !== 0 || spaceHeld.value) return
+  if (e.button !== 0 || spaceHeld.value || activeDragCleanup) return
   if ((e.target as HTMLElement).closest('button, a')) return
 
+  const pointerId = e.pointerId
   const startX = e.clientX
   const startY = e.clientY
   const orig = getItemRect(it)
   let moved = false
   const targetEl = e.currentTarget as HTMLElement
-  targetEl.setPointerCapture(e.pointerId)
+  targetEl.setPointerCapture(pointerId)
+
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onCancel)
+    if (activeDragCleanup === cleanup) activeDragCleanup = null
+    try {
+      targetEl.releasePointerCapture(pointerId)
+    } catch {
+      // ignore
+    }
+  }
 
   const onMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
     const dx = ev.clientX - startX
     const dy = ev.clientY - startY
     if (!moved && Math.hypot(dx, dy) < 5) return
@@ -340,14 +394,15 @@ function onCardPointerDown(e: PointerEvent, it: Item) {
     }
   }
 
+  const onCancel = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
+    cleanup()
+    delete itemPosOverrides[it.id]
+  }
+
   const onUp = async (ev: PointerEvent) => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    try {
-      targetEl.releasePointerCapture(ev.pointerId)
-    } catch {
-      // ignore
-    }
+    if (ev.pointerId !== pointerId) return
+    cleanup()
 
     if (!moved) {
       emit('openItem', it.id)
@@ -359,7 +414,7 @@ function onCardPointerDown(e: PointerEvent, it: Item) {
     const sec = findContainingSection(finalRect.x + finalRect.w / 2, finalRect.y + 80)
     finalRect.sectionId = sec?.id ?? null
 
-    await api.POST('/api/v1/canvas/batch', {
+    const { error } = await api.POST('/api/v1/canvas/batch', {
       body: {
         items: [
           {
@@ -373,18 +428,26 @@ function onCardPointerDown(e: PointerEvent, it: Item) {
         ],
       },
     })
+    if (error) {
+      delete itemPosOverrides[it.id]
+      toast.error('Failed to save card position')
+      return
+    }
     emit('refresh')
   }
 
+  activeDragCleanup = cleanup
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onCancel)
 }
 
 // --- Section drag (moves section + all contained cards together!) ---
 function onSectionDragStart(e: PointerEvent, sec: Section) {
-  if (e.button !== 0 || spaceHeld.value) return
+  if (e.button !== 0 || spaceHeld.value || activeDragCleanup) return
   if ((e.target as HTMLElement).closest('button, input')) return
 
+  const pointerId = e.pointerId
   const startX = e.clientX
   const startY = e.clientY
   const origSec = getSectionRect(sec)
@@ -403,7 +466,20 @@ function onSectionDragStart(e: PointerEvent, sec: Section) {
   const origChildren = childItems.map((it) => ({ id: it.id, rect: { ...getItemRect(it) } }))
 
   let moved = false
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onCancel)
+    if (activeDragCleanup === cleanup) activeDragCleanup = null
+  }
+
+  const rollback = () => {
+    delete sectionPosOverrides[sec.id]
+    for (const c of origChildren) delete itemPosOverrides[c.id]
+  }
+
   const onMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
     const dx = (ev.clientX - startX) / zoom.value
     const dy = (ev.clientY - startY) / zoom.value
     if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return
@@ -424,14 +500,20 @@ function onSectionDragStart(e: PointerEvent, sec: Section) {
     }
   }
 
-  const onUp = async () => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
+  const onCancel = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
+    cleanup()
+    rollback()
+  }
+
+  const onUp = async (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
+    cleanup()
     if (!moved) return
     const finalSec = sectionPosOverrides[sec.id]
     if (!finalSec) return
 
-    await api.POST('/api/v1/canvas/batch', {
+    const { error } = await api.POST('/api/v1/canvas/batch', {
       body: {
         sections: [
           {
@@ -455,21 +537,38 @@ function onSectionDragStart(e: PointerEvent, sec: Section) {
         }),
       },
     })
+    if (error) {
+      rollback()
+      toast.error('Failed to save section position')
+      return
+    }
     emit('refresh')
   }
 
+  activeDragCleanup = cleanup
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onCancel)
 }
 
 // --- Section resize handle ---
 function onSectionResizeStart(e: PointerEvent, sec: Section) {
+  if (activeDragCleanup) return
   e.stopPropagation()
+  const pointerId = e.pointerId
   const startX = e.clientX
   const startY = e.clientY
   const orig = getSectionRect(sec)
 
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onCancel)
+    if (activeDragCleanup === cleanup) activeDragCleanup = null
+  }
+
   const onMove = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
     const dx = (ev.clientX - startX) / zoom.value
     const dy = (ev.clientY - startY) / zoom.value
     sectionPosOverrides[sec.id] = {
@@ -480,20 +579,33 @@ function onSectionResizeStart(e: PointerEvent, sec: Section) {
     }
   }
 
-  const onUp = async () => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
+  const onCancel = (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
+    cleanup()
+    delete sectionPosOverrides[sec.id]
+  }
+
+  const onUp = async (ev: PointerEvent) => {
+    if (ev.pointerId !== pointerId) return
+    cleanup()
     const finalSec = sectionPosOverrides[sec.id]
     if (!finalSec) return
-    await api.PATCH('/api/v1/sections/{id}', {
+    const { error } = await api.PATCH('/api/v1/sections/{id}', {
       params: { path: { id: sec.id } },
       body: { width: finalSec.width, height: finalSec.height },
     })
+    if (error) {
+      delete sectionPosOverrides[sec.id]
+      toast.error('Failed to resize section')
+      return
+    }
     emit('refresh')
   }
 
+  activeDragCleanup = cleanup
   window.addEventListener('pointermove', onMove)
   window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onCancel)
 }
 
 // --- Section CRUD ---
@@ -530,15 +642,23 @@ async function commitRenameSection(sec: Section) {
   const next = sectionTitleDraft.value.trim()
   editingSectionId.value = null
   if (!next || next === sec.title) return
-  await api.PATCH('/api/v1/sections/{id}', {
+  const { error } = await api.PATCH('/api/v1/sections/{id}', {
     params: { path: { id: sec.id } },
     body: { title: next },
   })
+  if (error) {
+    toast.error('Failed to rename section')
+    return
+  }
   emit('refresh')
 }
 
 async function deleteSection(sec: Section) {
-  await api.DELETE('/api/v1/sections/{id}', { params: { path: { id: sec.id } } })
+  const { error } = await api.DELETE('/api/v1/sections/{id}', { params: { path: { id: sec.id } } })
+  if (error) {
+    toast.error('Failed to remove section')
+    return
+  }
   emit('refresh')
   toast.success(`Removed section "${sec.title}"`)
 }
@@ -550,11 +670,15 @@ async function placeUnplacedItem(it: Item, idxOffset = 0) {
   const cy = el ? (el.clientHeight / 2 - camY.value) / zoom.value - 120 : 140
   const x = Math.round(cx + (idxOffset % 3) * 300)
   const y = Math.round(cy + Math.floor(idxOffset / 3) * 260)
-  await api.POST('/api/v1/canvas/batch', {
+  const { error } = await api.POST('/api/v1/canvas/batch', {
     body: {
       items: [{ id: it.id, canvas_placed: true, canvas_x: x, canvas_y: y, canvas_w: 280 }],
     },
   })
+  if (error) {
+    toast.error('Failed to place item on canvas')
+    return
+  }
   emit('refresh')
 }
 
@@ -570,7 +694,11 @@ async function placeAllUnplaced() {
     canvas_y: Math.round(baseY + Math.floor(idx / 3) * 280),
     canvas_w: 280,
   }))
-  await api.POST('/api/v1/canvas/batch', { body: { items: moves } })
+  const { error } = await api.POST('/api/v1/canvas/batch', { body: { items: moves } })
+  if (error) {
+    toast.error('Failed to place items on canvas')
+    return
+  }
   emit('refresh')
   toast.success(`Placed ${moves.length} item(s) on canvas`)
 }
@@ -592,7 +720,7 @@ function openExternal(url?: string) {
   <div
     ref="viewportRef"
     data-canvas-bg="true"
-    class="relative h-dvh w-full overflow-hidden overscroll-x-none select-none"
+    class="relative h-dvh w-full touch-none overflow-hidden overscroll-none select-none"
     :class="isPanning ? 'cursor-grabbing' : spaceHeld ? 'cursor-grab' : 'cursor-default'"
     :style="{
       '--inv-zoom': String(1 / zoom),
@@ -603,7 +731,8 @@ function openExternal(url?: string) {
     @wheel="onWheel"
     @pointerdown="onViewportPointerDown"
     @pointermove="onViewportPointerMove"
-    @pointerup="onViewportPointerUp"
+    @pointerup="onViewportPointerEnd"
+    @pointercancel="onViewportPointerEnd"
   >
     <!-- Transformed Infinite World Layer -->
     <div
@@ -652,8 +781,12 @@ function openExternal(url?: string) {
           </div>
 
           <div
-            class="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/sec:opacity-100 focus-within:opacity-100"
+            class="sp-sec-actions flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/sec:opacity-100 focus-within:opacity-100"
           >
+            <IconButton label="Rename section" size="sm" @click="startRenameSection(sec)">
+              <SolarPenLinear aria-hidden="true" class="size-4" />
+            </IconButton>
+
             <IconButton
               :label="activeCopiedRef === sec.ref_tag ? 'Copied' : `Copy ${sec.ref_tag}`"
               size="sm"
@@ -676,7 +809,7 @@ function openExternal(url?: string) {
         <!-- Bottom-right resize grip -->
         <div
           role="presentation"
-          class="absolute right-0 bottom-0 size-5 cursor-nwse-resize rounded-br-2xl opacity-0 transition-opacity group-hover/sec:opacity-100"
+          class="sp-sec-actions absolute right-0 bottom-0 size-5 cursor-nwse-resize rounded-br-2xl opacity-0 transition-opacity group-hover/sec:opacity-100"
           @pointerdown="onSectionResizeStart($event, sec)"
         >
           <div
@@ -689,7 +822,7 @@ function openExternal(url?: string) {
       <article
         v-for="it in placedItems"
         :key="it.id"
-        class="sp-card sp-card-surface sp-squircle group absolute overflow-hidden rounded-2xl transition-opacity duration-150"
+        class="sp-card sp-card-surface sp-squircle group absolute touch-none overflow-hidden rounded-2xl transition-opacity duration-150"
         :class="[
           (selectedItemId === it.id || highlightedId === it.id) &&
             'ring-2 ring-[var(--focus-ring)]',
@@ -707,7 +840,7 @@ function openExternal(url?: string) {
           class="w-full overflow-hidden bg-[var(--bg-subtle)]"
         >
           <img
-            :src="it.thumb_url || it.media_url"
+            :src="resolveMediaUrl(it.thumb_url || it.media_url)"
             :alt="it.title || 'Saved preview'"
             draggable="false"
             class="block h-auto max-h-[380px] w-full object-cover object-top"
@@ -734,6 +867,15 @@ function openExternal(url?: string) {
           class="sp-card-actions absolute top-2 right-2 z-10 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/92 p-1 backdrop-blur-md shadow-[var(--shadow-pill)]"
         >
           <IconButton
+            v-if="it.url"
+            label="Open link"
+            size="sm"
+            class="sp-active-pill rounded-lg"
+            @click="openExternal(it.url)"
+          >
+            <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
+          </IconButton>
+          <IconButton
             :label="activeCopiedRef === it.ref_tag ? 'Copied' : `Copy ${it.ref_tag}`"
             size="sm"
             class="rounded-lg"
@@ -745,15 +887,6 @@ function openExternal(url?: string) {
               class="size-4 text-[var(--focus-ring)]"
             />
             <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
-          </IconButton>
-          <IconButton
-            v-if="it.url"
-            label="Open link"
-            size="sm"
-            class="rounded-lg"
-            @click="openExternal(it.url)"
-          >
-            <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
           </IconButton>
         </div>
       </article>
@@ -899,7 +1032,7 @@ function openExternal(url?: string) {
           >
             <img
               v-if="it.thumb_url"
-              :src="it.thumb_url"
+              :src="resolveMediaUrl(it.thumb_url)"
               alt=""
               class="size-10 shrink-0 rounded-lg object-cover"
             />

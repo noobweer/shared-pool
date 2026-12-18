@@ -46,14 +46,14 @@ function switchView(mode: 'list' | 'canvas') {
 
 <template>
   <header
-    class="pointer-events-none fixed inset-x-0 top-0 z-[var(--z-chrome)] flex items-center justify-between gap-2 px-4 pt-[max(14px,env(safe-area-inset-top))] sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr]"
+    class="pointer-events-none fixed inset-x-0 top-0 z-[var(--z-chrome)] flex items-center justify-between gap-2 px-3 pt-[max(14px,env(safe-area-inset-top))] sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr]"
   >
     <!-- Left floating pill: Brand + Space switcher -->
     <div
-      class="sp-pill pointer-events-auto flex h-11 items-center gap-1 justify-self-start rounded-full px-1.5"
+      class="sp-pill pointer-events-auto flex h-11 min-w-0 shrink items-center gap-1 justify-self-start rounded-full px-1.5"
     >
       <div
-        class="flex size-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--fg-primary)]"
+        class="hidden size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--fg-primary)] sm:flex"
         aria-hidden="true"
       >
         <SolarWaterdropsBoldDuotone class="size-4" />
@@ -64,16 +64,21 @@ function switchView(mode: 'list' | 'canvas') {
           <button
             type="button"
             aria-label="Switch space"
-            class="flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[13.5px] font-medium text-[var(--fg-primary)] transition-colors duration-140 hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)]"
+            class="flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13.5px] font-medium text-[var(--fg-primary)] transition-colors duration-140 hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] sm:gap-2 sm:px-3"
           >
-            <KindIcon :name="currentSpace?.icon ?? 'all'" :active="true" size="size-4" />
-            <span class="max-w-[140px] truncate sm:max-w-[200px]">
+            <KindIcon :name="currentSpace?.icon ?? 'all'" :active="true" size="size-4 shrink-0" />
+            <span class="max-w-[100px] truncate sm:max-w-[200px]">
               {{ currentSpace ? currentSpace.name : 'All Pool' }}
             </span>
-            <span class="font-mono text-[12px] text-[var(--fg-muted)] tabular-nums">
+            <span
+              class="hidden font-mono text-[12px] text-[var(--fg-muted)] tabular-nums sm:inline"
+            >
               {{ currentSpace ? currentSpace.item_count : totalItems }}
             </span>
-            <SolarAltArrowDownLinear aria-hidden="true" class="size-3.5 text-[var(--fg-muted)]" />
+            <SolarAltArrowDownLinear
+              aria-hidden="true"
+              class="size-3.5 shrink-0 text-[var(--fg-muted)]"
+            />
           </button>
         </PopoverTrigger>
 
@@ -202,8 +207,17 @@ function switchView(mode: 'list' | 'canvas') {
 
     <!-- Right floating pill: Quiet icon-only controls -->
     <div
-      class="sp-pill pointer-events-auto flex h-11 items-center gap-0.5 justify-self-end rounded-full px-1.5"
+      class="sp-pill pointer-events-auto flex h-11 shrink-0 items-center gap-0.5 justify-self-end rounded-full px-1.5"
     >
+      <IconButton
+        :label="app.viewMode === 'canvas' ? 'Switch to Library view' : 'Switch to Canvas view'"
+        class="rounded-full md:hidden"
+        @click="switchView(app.viewMode === 'canvas' ? 'list' : 'canvas')"
+      >
+        <SolarListLinear v-if="app.viewMode === 'canvas'" aria-hidden="true" class="size-[18px]" />
+        <SolarGridLinear v-else aria-hidden="true" class="size-[18px]" />
+      </IconButton>
+
       <IconButton
         label="Search"
         shortcut="⌘K"
