@@ -13,8 +13,8 @@ apps/server/tmp/
 .env
 .env.local
 .env.*.local
-data/
-media/
+/data/
+/media/
 
 # Generated artifacts (re-generated via scripts)
 *.log
