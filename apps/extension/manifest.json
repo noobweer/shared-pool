@@ -18,9 +18,10 @@
   },
   "background": {
     "service_worker": "service-worker.js",
+    "scripts": ["service-worker.js"],
     "type": "module"
   },
-  "permissions": ["tabs", "storage", "contextMenus", "notifications"],
+  "permissions": ["activeTab", "storage", "contextMenus", "notifications", "alarms"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "browser_specific_settings": {
     "gecko": {

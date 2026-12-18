@@ -1,5 +1,7 @@
 const settingsView = document.getElementById('settings-view')
 const captureView = document.getElementById('capture-view')
+const settingsForm = document.getElementById('settings-form')
+const captureForm = document.getElementById('capture-form')
 const toggleSettingsBtn = document.getElementById('toggle-settings')
 
 const serverUrlInput = document.getElementById('server-url')
@@ -20,9 +22,24 @@ const copyRefBtn = document.getElementById('copy-ref')
 let currentTabUrl = ''
 let currentTabTitle = ''
 let lastRefTag = ''
+let isConfigured = false
+
+function isHttpUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim())
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...options, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function getConfig() {
-  const data = await chrome.storage.sync.get(['serverUrl', 'apiToken', 'defaultSpaceId'])
+  const data = await chrome.storage.local.get(['serverUrl', 'apiToken', 'defaultSpaceId'])
   return {
     serverUrl: (data.serverUrl || '').replace(/\/+$/, ''),
     apiToken: data.apiToken || '',
@@ -36,7 +53,7 @@ function showView(name) {
 }
 
 async function loadSpaces(cfg) {
-  const res = await fetch(`${cfg.serverUrl}/api/v1/spaces`, {
+  const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/spaces`, {
     headers: { Authorization: `Bearer ${cfg.apiToken}` },
   })
   if (!res.ok) throw new Error(`Server returned ${res.status}`)
@@ -56,6 +73,17 @@ async function loadSpaces(cfg) {
   }
 }
 
+function updateTabValidityUI() {
+  if (!isHttpUrl(currentTabUrl)) {
+    saveBtn.disabled = true
+    resultText.textContent = 'Only http:// and https:// pages can be saved.'
+    copyRefBtn.hidden = true
+    resultBox.hidden = false
+  } else {
+    saveBtn.disabled = false
+  }
+}
+
 async function init() {
   const cfg = await getConfig()
   serverUrlInput.value = cfg.serverUrl || 'http://localhost:8080'
@@ -66,49 +94,65 @@ async function init() {
   currentTabTitle = tab?.title || ''
   tabTitleEl.textContent = currentTabTitle || 'Untitled page'
   tabUrlEl.textContent = currentTabUrl
+  updateTabValidityUI()
 
   if (!cfg.serverUrl || !cfg.apiToken) {
+    isConfigured = false
     showView('settings')
     return
   }
 
   try {
     await loadSpaces(cfg)
+    isConfigured = true
     showView('capture')
   } catch {
+    isConfigured = false
     settingsMsg.textContent = 'Could not connect. Check Server URL & API Token.'
     showView('settings')
   }
 }
 
 toggleSettingsBtn.addEventListener('click', () => {
+  if (!isConfigured && !settingsView.hidden) return
   showView(settingsView.hidden ? 'settings' : 'capture')
 })
 
-saveSettingsBtn.addEventListener('click', async () => {
+settingsForm.addEventListener('submit', async (e) => {
+  e.preventDefault()
   const serverUrl = serverUrlInput.value.trim().replace(/\/+$/, '')
   const apiToken = apiTokenInput.value.trim()
-  if (!serverUrl || !apiToken) {
-    settingsMsg.textContent = 'Enter both Server URL and API Token.'
+  if (!isHttpUrl(serverUrl) || !apiToken) {
+    settingsMsg.textContent = 'Enter a valid http(s) Server URL and API Token.'
     return
   }
+
+  saveSettingsBtn.disabled = true
+  saveSettingsBtn.textContent = 'Connecting…'
   settingsMsg.textContent = 'Testing connection…'
   try {
-    await chrome.storage.sync.set({ serverUrl, apiToken })
+    // Verify connection BEFORE persisting credentials
     await loadSpaces({ serverUrl, apiToken, defaultSpaceId: '' })
+    await chrome.storage.local.set({ serverUrl, apiToken })
+    isConfigured = true
     settingsMsg.textContent = 'Connected!'
     showView('capture')
   } catch (err) {
-    settingsMsg.textContent = `Connection failed: ${err.message}`
+    const msg = err?.name === 'AbortError' ? 'Connection timed out' : err?.message || String(err)
+    settingsMsg.textContent = `Connection failed: ${msg}`
+  } finally {
+    saveSettingsBtn.disabled = false
+    saveSettingsBtn.textContent = 'Connect'
   }
 })
 
 spaceSelect.addEventListener('change', async () => {
-  await chrome.storage.sync.set({ defaultSpaceId: spaceSelect.value })
+  await chrome.storage.local.set({ defaultSpaceId: spaceSelect.value })
 })
 
-saveBtn.addEventListener('click', async () => {
-  if (!currentTabUrl) return
+captureForm.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  if (!isHttpUrl(currentTabUrl)) return
   const cfg = await getConfig()
   saveBtn.disabled = true
   saveBtn.textContent = 'Saving…'
@@ -120,7 +164,7 @@ saveBtn.addEventListener('click', async () => {
     .filter(Boolean)
 
   try {
-    const res = await fetch(`${cfg.serverUrl}/api/v1/items`, {
+    const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/items`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -133,9 +177,15 @@ saveBtn.addEventListener('click', async () => {
         tags,
       }),
     })
-    const data = await res.json()
+    const data = await res.json().catch(() => null)
     if (!res.ok) {
-      resultText.textContent = data.detail || 'Save failed'
+      resultText.textContent = data?.detail || `Save failed (HTTP ${res.status})`
+      copyRefBtn.hidden = true
+      resultBox.hidden = false
+      return
+    }
+    if (!data?.item) {
+      resultText.textContent = 'Unexpected server response'
       copyRefBtn.hidden = true
       resultBox.hidden = false
       return
@@ -149,22 +199,27 @@ saveBtn.addEventListener('click', async () => {
     copyRefBtn.hidden = false
     resultBox.hidden = false
   } catch (err) {
-    resultText.textContent = `Error: ${err.message}`
+    const msg = err?.name === 'AbortError' ? 'Request timed out' : err?.message || String(err)
+    resultText.textContent = `Error: ${msg}`
     copyRefBtn.hidden = true
     resultBox.hidden = false
   } finally {
-    saveBtn.disabled = false
+    saveBtn.disabled = !isHttpUrl(currentTabUrl)
     saveBtn.textContent = 'Save tab'
   }
 })
 
 copyRefBtn.addEventListener('click', async () => {
   if (!lastRefTag) return
-  await navigator.clipboard.writeText(lastRefTag)
-  copyRefBtn.textContent = 'Copied ✓'
-  setTimeout(() => {
-    copyRefBtn.textContent = lastRefTag
-  }, 1500)
+  try {
+    await navigator.clipboard.writeText(lastRefTag)
+    copyRefBtn.textContent = 'Copied ✓'
+    setTimeout(() => {
+      copyRefBtn.textContent = lastRefTag
+    }, 1500)
+  } catch {
+    copyRefBtn.textContent = 'Copy failed'
+  }
 })
 
 init()

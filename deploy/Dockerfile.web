@@ -1,0 +1,24 @@
+# Stage 1: Build Vue 3 SPA
+FROM oven/bun:1-alpine AS web-builder
+WORKDIR /repo
+
+ARG VITE_API_BASE_URL=""
+ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
+
+COPY package.json bun.lock ./
+COPY apps/web/package.json apps/web/
+COPY packages/api-client/package.json packages/api-client/
+RUN bun install --frozen-lockfile
+
+COPY apps/web apps/web
+COPY packages/api-client packages/api-client
+RUN bun --cwd apps/web build
+
+# Stage 2: Lightweight Caddy static + reverse-proxy runtime (behind global Traefik)
+FROM caddy:2-alpine
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=web-builder /repo/apps/web/dist /srv
+
+EXPOSE 80
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:80/healthz || exit 1

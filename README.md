@@ -4,9 +4,10 @@ Self-hosted personal visual reference vault with Spaces, dual **Library ↔ Infi
 
 ## Stack
 
-- **Backend (`apps/server`):** Go 1.24+, Huma v2 (OpenAPI 3.1), `pgx/v5` + `sqlc`, `goose` migrations, PostgreSQL 17, official `modelcontextprotocol/go-sdk`, official `google.golang.org/genai`, local WebP media storage (zero R2/S3 required).
+- **Backend (`apps/server`):** Go 1.26+, Huma v2 (OpenAPI 3.1), `pgx/v5` + `sqlc`, `goose` migrations, PostgreSQL 17, official `modelcontextprotocol/go-sdk`, official `google.golang.org/genai`, local WebP media storage (zero R2/S3 required).
 - **Frontend (`apps/web`):** Vue 3, TypeScript, Vite, Tailwind CSS v4, Bun, VueUse, Reka UI, vaul-vue, vue-sonner, Pinia, TanStack Query, Solar Icons, Onest + JetBrains Mono.
 - **Extension (`apps/extension`):** Manifest V3 (Chrome, Edge, Brave, Arc, Firefox).
+- **Production Edge (`deploy/`):** Decoupled **Caddy (`web`)** serving the Vue SPA and reverse-proxying `/api/*`, `/media/*`, `/mcp` to the isolated **Go (`server`)** + **PostgreSQL (`postgres`)** services behind global **Traefik (`traefik-net`)**.
 
 ---
 
@@ -31,17 +32,21 @@ bun run gen:api
 
 ---
 
-## VPS Deployment (Docker Compose + Global Traefik `traefik-net`)
+## VPS Deployment (Decoupled Caddy + Go + Postgres behind Global Traefik)
 
 ```bash
 cp .env.example .env
 # Edit .env: set SITE_HOST, TRAEFIK_ENTRYPOINT, TRAEFIK_CERT_RESOLVER,
-# SESSION_SECRET, POSTGRES_PASSWORD, and optionally GEMINI_API_KEY & TELEGRAM_BOT_TOKEN.
+# POSTGRES_PASSWORD, SESSION_SECRET, and optionally GEMINI_API_KEY & TELEGRAM_BOT_TOKEN.
 
 docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
 ```
 
-The `server` container joins the external `traefik-net` network with Traefik routing/TLS labels (while `postgres` stays strictly on the private `internal` network). All WebP images live in the `media_data` Docker volume (`/data/media`), and `/media/*` + `/assets/*` are served directly with immutable caching.
+Architecture:
+- **`web` (Caddy, `deploy/Dockerfile.web`)** joins `traefik-net` + `internal`, serves the static Vue SPA with `zstd`/`gzip` and immutable `/assets/*` caching, and reverse-proxies `/api/*`, `/media/*`, `/mcp`, `/docs*` to `server:8080` (`flush_interval -1` for MCP streaming).
+- **`server` (Go, `deploy/Dockerfile.server`)** runs as non-root `app` strictly on `internal` (not exposed directly to `traefik-net`). All WebP images live in the `media_data` volume (`/data/media`) and are served only to authenticated owners/members.
+- **`postgres` (PG 17)** runs strictly on `internal`.
+- **Independent hosting:** Frontend and backend can also be deployed separately by setting `VITE_API_BASE_URL=https://api.yourdomain.com` when building `apps/web` and `PUBLIC_BASE_URL=https://app.yourdomain.com` on `apps/server`.
 
 ---
 
@@ -56,7 +61,7 @@ The `server` container joins the external `traefik-net` network with Traefik rou
 ## Telegram Bot (Android / Quick Forward)
 
 1. Create a bot via `@BotFather` and put its token in `TELEGRAM_BOT_TOKEN` in `.env`.
-2. Restart the server and send `/link sp_live_...` (using an API token from Settings) to your bot.
+2. Restart the server and send `/link sp_live_...` (using an API token from Settings) in a **private DM** to your bot (`/unlink` disconnects).
 3. Forward links or photos anytime. Use `#tags` and `@space` (e.g. `@mobile #nav cool header`) to route directly.
 
 ---

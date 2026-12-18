@@ -1,8 +1,13 @@
-// Manifest V3 Service Worker — zero in-memory state; reads config from chrome.storage on every event.
+// Manifest V3 Service Worker — zero in-memory state; reads config from chrome.storage.local on every event.
 
 const MENU_SAVE_PAGE = 'sp-save-page'
 const MENU_SAVE_LINK = 'sp-save-link'
 const MENU_SAVE_IMAGE = 'sp-save-image'
+const ALARM_CLEAR_BADGE = 'sp-clear-badge'
+
+function isHttpUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim())
+}
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
@@ -24,8 +29,18 @@ chrome.runtime.onInstalled.addListener(() => {
   })
 })
 
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === ALARM_CLEAR_BADGE) {
+    try {
+      await chrome.action.setBadgeText({ text: '' })
+    } catch {
+      // ignore if action unavailable
+    }
+  }
+})
+
 async function getConfig() {
-  const data = await chrome.storage.sync.get(['serverUrl', 'apiToken', 'defaultSpaceId'])
+  const data = await chrome.storage.local.get(['serverUrl', 'apiToken', 'defaultSpaceId'])
   return {
     serverUrl: (data.serverUrl || '').replace(/\/+$/, ''),
     apiToken: data.apiToken || '',
@@ -36,13 +51,7 @@ async function getConfig() {
 async function flashBadge(text, color) {
   await chrome.action.setBadgeText({ text })
   await chrome.action.setBadgeBackgroundColor({ color })
-  setTimeout(async () => {
-    try {
-      await chrome.action.setBadgeText({ text: '' })
-    } catch {
-      // ignore if worker suspended
-    }
-  }, 2400)
+  chrome.alarms.create(ALARM_CLEAR_BADGE, { when: Date.now() + 2500 })
 }
 
 async function notify(title, message) {
@@ -54,11 +63,30 @@ async function notify(title, message) {
   })
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...options, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function saveURL(targetUrl, spaceId, note = '', tags = []) {
+  if (!isHttpUrl(targetUrl)) {
+    await flashBadge('!', '#dc2626')
+    await notify('Unsupported URL', 'Only http:// and https:// pages can be saved to Shared Pool.')
+    return { ok: false, error: 'Unsupported URL scheme' }
+  }
+
   const cfg = await getConfig()
   if (!cfg.serverUrl || !cfg.apiToken) {
     await flashBadge('!', '#dc2626')
-    await notify('Shared Pool not configured', 'Click the extension icon to set your Server URL and API Token.')
+    await notify(
+      'Shared Pool not configured',
+      'Click the extension icon to set your Server URL and API Token.',
+    )
     return { ok: false, error: 'Not configured' }
   }
 
@@ -67,7 +95,7 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
   if (note) body.user_note = note
   if (tags.length) body.tags = tags
 
-  const res = await fetch(`${cfg.serverUrl}/api/v1/items`, {
+  const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/items`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -79,14 +107,23 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }))
     await flashBadge('!', '#dc2626')
-    await notify('Save failed', err.detail || 'Could not save to Shared Pool.')
+    await notify('Save failed', err.detail || `Server returned ${res.status}`)
     return { ok: false, error: err.detail || 'Request failed' }
   }
 
-  const data = await res.json()
+  const data = await res.json().catch(() => null)
+  if (!data?.item) {
+    await flashBadge('!', '#dc2626')
+    await notify('Save failed', 'Unexpected server response.')
+    return { ok: false, error: 'Invalid response' }
+  }
+
   await flashBadge('✓', '#18181b')
   if (data.duplicate) {
-    await notify('Already in Shared Pool', `Saved in ${data.item.space_name || 'your pool'} (${data.item.ref_tag})`)
+    await notify(
+      'Already in Shared Pool',
+      `Saved in ${data.item.space_name || 'your pool'} (${data.item.ref_tag})`,
+    )
   } else {
     await notify('Saved to Shared Pool', `${data.item.title || targetUrl} · ${data.item.ref_tag}`)
   }
@@ -107,6 +144,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
   } catch (err) {
     await flashBadge('!', '#dc2626')
-    await notify('Shared Pool error', String(err?.message || err))
+    const msg = err?.name === 'AbortError' ? 'Request timed out' : String(err?.message || err)
+    await notify('Shared Pool error', msg)
   }
 })

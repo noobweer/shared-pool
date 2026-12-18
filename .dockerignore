@@ -1,0 +1,11 @@
+.git
+.agents
+.env
+.env.*
+!.env.example
+**/node_modules
+apps/web/dist
+apps/server/bin
+apps/server/data
+data
+*.log

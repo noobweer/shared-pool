@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sharedpool}
       POSTGRES_USER: ${POSTGRES_USER:-sharedpool}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
       - pg_data:/var/lib/postgresql/data
     networks:
@@ -19,35 +19,49 @@ services:
   server:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
+      dockerfile: deploy/Dockerfile.server
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       PORT: "8080"
-      DATABASE_URL: postgres://${POSTGRES_USER:-sharedpool}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-sharedpool}?sslmode=disable
+      DATABASE_URL: postgres://${POSTGRES_USER:-sharedpool}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-sharedpool}?sslmode=disable
       MEDIA_DIR: /data/media
-      PUBLIC_BASE_URL: https://${SITE_HOST:-pool.localhost}
-      SESSION_SECRET: ${SESSION_SECRET:-dev-change-me-in-production-32bytes}
+      PUBLIC_BASE_URL: https://${SITE_HOST:?set SITE_HOST in .env}
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash-lite}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      WEB_DIST_DIR: /app/web
     volumes:
       - media_data:/data/media
+    networks:
+      - internal
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      API_UPSTREAM: ${API_UPSTREAM:-server:8080}
     networks:
       - internal
       - traefik-net
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=traefik-net"
-      - "traefik.http.routers.shared-pool.rule=Host(`${SITE_HOST:-pool.localhost}`)"
+      - "traefik.http.routers.shared-pool.rule=Host(`${SITE_HOST:?set SITE_HOST in .env}`)"
       - "traefik.http.routers.shared-pool.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
       - "traefik.http.routers.shared-pool.tls=true"
       - "traefik.http.routers.shared-pool.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
-      - "traefik.http.services.shared-pool.loadbalancer.server.port=8080"
+      - "traefik.http.services.shared-pool.loadbalancer.server.port=80"
 
 volumes:
   pg_data:
