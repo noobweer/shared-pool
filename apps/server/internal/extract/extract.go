@@ -3,16 +3,22 @@ package extract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/html"
 )
+
+var ErrBlockedHost = errors.New("target address is blocked by SSRF policy")
 
 type Result struct {
 	Kind         string
@@ -29,10 +35,67 @@ type Extractor struct {
 	client *http.Client
 }
 
+func isPublicAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return false
+	}
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() ||
+		addr.IsInterfaceLocalMulticast() {
+		return false
+	}
+	// Block carrier-grade NAT 100.64.0.0/10 and cloud metadata / reserved ranges
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return false
+		}
+		if b[0] == 0 || b[0] >= 240 {
+			return false
+		}
+	}
+	return addr.IsGlobalUnicast()
+}
+
+func safeDialControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return ErrBlockedHost
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !isPublicAddr(addr) {
+		return ErrBlockedHost
+	}
+	return nil
+}
+
 func New() *Extractor {
+	dialer := &net.Dialer{
+		Timeout:   8 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   safeDialControl,
+	}
+	transport := &http.Transport{
+		DialContext:           dialer.DialContext,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+	}
 	return &Extractor{
 		client: &http.Client{
-			Timeout: 12 * time.Second,
+			Timeout:   12 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+					return ErrBlockedHost
+				}
+				return nil
+			},
 		},
 	}
 }
@@ -50,9 +113,17 @@ func CanonicalizeURL(raw string) (normalized string, canonical string, domain st
 		trimmed = "https://" + trimmed
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", "", "", fmt.Errorf("invalid url: %q", raw)
 	}
+	hostLower := strings.ToLower(u.Hostname())
+	if hostLower == "localhost" || strings.HasSuffix(hostLower, ".local") || strings.HasSuffix(hostLower, ".internal") {
+		return "", "", "", ErrBlockedHost
+	}
+	if ip, parseErr := netip.ParseAddr(hostLower); parseErr == nil && !isPublicAddr(ip) {
+		return "", "", "", ErrBlockedHost
+	}
+
 	u.Host = strings.ToLower(u.Host)
 	domain = strings.TrimPrefix(u.Host, "www.")
 	normalized = u.String()
@@ -136,6 +207,10 @@ func (e *Extractor) Extract(ctx context.Context, rawURL string) (*Result, error)
 }
 
 func (e *Extractor) DownloadImage(ctx context.Context, imgURL string, referer string) (io.ReadCloser, error) {
+	u, err := url.Parse(imgURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, ErrBlockedHost
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imgURL, nil)
 	if err != nil {
 		return nil, err
@@ -159,7 +234,7 @@ const browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 
 var ytIDRegex = regexp.MustCompile(`(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})`)
 
-// extractYouTube captures ONLY title + thumbnail + link per product spec (no description/channel bloat).
+// extractYouTube captures ONLY title + thumbnail + link per product spec.
 func (e *Extractor) extractYouTube(ctx context.Context, res *Result) {
 	oembedURL := "https://www.youtube.com/oembed?format=json&url=" + url.QueryEscape(res.URL)
 	var data struct {
@@ -189,10 +264,15 @@ var pinSizeRegex = regexp.MustCompile(`/(236x|474x|564x|736x)/`)
 
 func (e *Extractor) extractPinterest(ctx context.Context, res *Result) {
 	e.extractWeb(ctx, res)
-	if res.ImageURL != "" && strings.Contains(res.ImageURL, "pinimg.com") {
-		orig := pinSizeRegex.ReplaceAllString(res.ImageURL, "/originals/")
-		if orig != res.ImageURL && e.headOK(ctx, orig) {
-			res.ImageURL = orig
+	if res.ImageURL != "" {
+		if pu, err := url.Parse(res.ImageURL); err == nil {
+			h := strings.ToLower(pu.Hostname())
+			if h == "pinimg.com" || strings.HasSuffix(h, ".pinimg.com") {
+				orig := pinSizeRegex.ReplaceAllString(res.ImageURL, "/originals/")
+				if orig != res.ImageURL && e.headOK(ctx, orig) {
+					res.ImageURL = orig
+				}
+			}
 		}
 	}
 }
@@ -269,7 +349,6 @@ func (e *Extractor) extractWeb(ctx context.Context, res *Result) {
 		return
 	}
 
-	// Follow final URL for resolving relative OG image paths.
 	finalURL := resp.Request.URL
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "image/") {
@@ -358,7 +437,10 @@ func (e *Extractor) extractWeb(ctx context.Context, res *Result) {
 	}
 	if imgCandidate != "" && finalURL != nil {
 		if parsed, err := url.Parse(imgCandidate); err == nil {
-			res.ImageURL = finalURL.ResolveReference(parsed).String()
+			resolved := finalURL.ResolveReference(parsed)
+			if resolved.Scheme == "http" || resolved.Scheme == "https" {
+				res.ImageURL = resolved.String()
+			}
 		}
 	}
 }

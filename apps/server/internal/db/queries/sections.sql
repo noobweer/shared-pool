@@ -8,20 +8,19 @@ SELECT * FROM sections
 WHERE space_id = $1
 ORDER BY z_index ASC, created_at ASC;
 
--- name: ListSectionsForUser :many
-SELECT sec.*
-FROM sections sec
-JOIN spaces s ON s.id = sec.space_id
-LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-WHERE s.owner_id = $1 OR sm.user_id = $1
-ORDER BY sec.created_at ASC;
-
 -- name: GetSectionForUser :one
 SELECT sec.*
 FROM sections sec
 JOIN spaces s ON s.id = sec.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE sec.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
+
+-- name: GetSectionWritableByUser :one
+SELECT sec.*
+FROM sections sec
+JOIN spaces s ON s.id = sec.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE sec.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor');
 
 -- name: GetSectionByShortIDForUser :one
 SELECT sec.*
@@ -30,7 +29,7 @@ JOIN spaces s ON s.id = sec.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE sec.short_id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
 
--- name: UpdateSection :one
+-- name: UpdateSectionScoped :one
 UPDATE sections
 SET
     title = COALESCE(sqlc.narg('title'), title),
@@ -41,8 +40,8 @@ SET
     color = COALESCE(sqlc.narg('color'), color),
     z_index = COALESCE(sqlc.narg('z_index'), z_index),
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND space_id = $2
 RETURNING *;
 
--- name: DeleteSection :exec
-DELETE FROM sections WHERE id = $1;
+-- name: DeleteSectionScoped :exec
+DELETE FROM sections WHERE id = $1 AND space_id = $2;

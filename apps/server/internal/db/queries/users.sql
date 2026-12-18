@@ -26,19 +26,19 @@ WHERE s.token_hash = $1 AND s.expires_at > NOW();
 -- name: DeleteSession :exec
 DELETE FROM sessions WHERE token_hash = $1;
 
+-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions WHERE expires_at <= NOW();
+
 -- name: CreateInvite :one
 INSERT INTO invites (code, created_by, expires_at)
 VALUES ($1, $2, $3)
 RETURNING *;
 
--- name: GetValidInvite :one
-SELECT * FROM invites
-WHERE code = $1 AND used_by IS NULL AND expires_at > NOW();
-
--- name: MarkInviteUsed :exec
+-- name: ClaimInvite :one
 UPDATE invites
 SET used_by = $2, used_at = NOW()
-WHERE code = $1;
+WHERE code = $1 AND used_by IS NULL AND expires_at > NOW()
+RETURNING code;
 
 -- name: ListInvitesByCreator :many
 SELECT * FROM invites
@@ -68,7 +68,10 @@ JOIN users u ON u.id = t.user_id
 WHERE t.token_hash = $1;
 
 -- name: TouchAPIToken :exec
-UPDATE api_tokens SET last_used_at = NOW() WHERE token_hash = $1;
+UPDATE api_tokens
+SET last_used_at = NOW()
+WHERE token_hash = $1
+  AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '5 minutes');
 
 -- name: GetUserByTelegramID :one
 SELECT * FROM users WHERE telegram_user_id = $1;
@@ -76,3 +79,5 @@ SELECT * FROM users WHERE telegram_user_id = $1;
 -- name: LinkTelegramUser :exec
 UPDATE users SET telegram_user_id = $2, updated_at = NOW() WHERE id = $1;
 
+-- name: UnlinkTelegramUser :exec
+UPDATE users SET telegram_user_id = NULL, updated_at = NOW() WHERE id = $1;

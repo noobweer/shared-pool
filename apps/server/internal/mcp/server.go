@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
@@ -42,9 +41,9 @@ func NewHTTPHandler(deps Deps) http.Handler {
 		DisableLocalhostProtection: true,
 	})
 
-	// Require authenticated user (Bearer API token or session cookie) before dispatching to MCP.
+	// Strictly require Bearer API token authentication on /mcp (no cookie auth).
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := auth.RequireUser(r.Context()); err != nil {
+		if _, err := auth.RequireBearerUser(r.Context()); err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"unauthorized","detail":"Provide Authorization: Bearer <api_token>"}`))
@@ -103,7 +102,7 @@ func registerTools(s *mcp.Server, deps Deps) {
 
 		includeImg := in.IncludeImage == nil || *in.IncludeImage
 		if includeImg {
-			if img := loadImageContent(deps.Media.RootDir, item.ThumbPath, item.MediaPath); img != nil {
+			if img := loadImageContent(deps.Media, item.ThumbPath, item.MediaPath); img != nil {
 				content = append(content, img)
 			}
 		}
@@ -164,7 +163,7 @@ func registerTools(s *mcp.Server, deps Deps) {
 				if imgCount >= 6 {
 					break
 				}
-				if img := loadImageContent(deps.Media.RootDir, r.ThumbPath, r.MediaPath); img != nil {
+				if img := loadImageContent(deps.Media, r.ThumbPath, r.MediaPath); img != nil {
 					content = append(content,
 						&mcp.TextContent{Text: fmt.Sprintf("Preview for %s (%s):", "pool:"+r.ShortID, r.Title)},
 						img,
@@ -208,9 +207,18 @@ func registerTools(s *mcp.Server, deps Deps) {
 			params.Tag = &t
 		}
 		if spName := strings.TrimSpace(in.Space); spName != "" {
-			if sp, err := resolveSpace(ctx, deps.Queries, u.ID, spName); err == nil {
-				params.SpaceID = uuid.NullUUID{UUID: sp.ID, Valid: true}
+			sp, err := resolveSpace(ctx, deps.Queries, u.ID, spName)
+			if err != nil {
+				b, _ := json.MarshalIndent(map[string]any{
+					"count":   0,
+					"results": []any{},
+					"note":    fmt.Sprintf("space %q not found", spName),
+				}, "", "  ")
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{&mcp.TextContent{Text: string(b)}},
+				}, nil, nil
 			}
+			params.SpaceID = uuid.NullUUID{UUID: sp.ID, Valid: true}
 		}
 
 		rows, err := deps.Queries.ListItems(ctx, params)
@@ -322,6 +330,9 @@ func registerTools(s *mcp.Server, deps Deps) {
 			if err != nil {
 				return nil, nil, fmt.Errorf("space %q not found", in.Space)
 			}
+			if _, wErr := deps.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: sp.ID, UserID: u.ID}); wErr != nil {
+				return nil, nil, fmt.Errorf("no write access to space %q", sp.Name)
+			}
 			spaceID = sp.ID
 			spaceName = sp.Name
 		} else {
@@ -407,6 +418,7 @@ func registerTools(s *mcp.Server, deps Deps) {
 			RawMeta:          rawMetaBytes,
 		})
 		if err != nil {
+			deps.Media.Delete(mediaPath, thumbPath)
 			return nil, nil, err
 		}
 		if deps.AI != nil {
@@ -489,15 +501,18 @@ func resolveSpace(ctx context.Context, q *db.Queries, userID uuid.UUID, rawRef s
 	}, nil
 }
 
-func loadImageContent(mediaRoot, thumbPath, fullPath string) *mcp.ImageContent {
+func loadImageContent(store *media.Store, thumbPath, fullPath string) *mcp.ImageContent {
+	if store == nil {
+		return nil
+	}
 	rel := thumbPath
 	if rel == "" {
 		rel = fullPath
 	}
-	if rel == "" {
+	abs, err := store.SafeAbsPath(rel)
+	if err != nil {
 		return nil
 	}
-	abs := filepath.Join(mediaRoot, filepath.FromSlash(rel))
 	data, err := os.ReadFile(abs)
 	if err != nil || len(data) == 0 {
 		return nil

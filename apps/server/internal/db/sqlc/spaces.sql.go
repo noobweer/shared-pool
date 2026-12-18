@@ -55,7 +55,7 @@ func (q *Queries) CreateSpace(ctx context.Context, arg CreateSpaceParams) (Space
 	return i, err
 }
 
-const deleteSpace = `-- name: DeleteSpace :exec
+const deleteSpace = `-- name: DeleteSpace :execrows
 DELETE FROM spaces
 WHERE id = $1 AND owner_id = $2 AND is_inbox = FALSE
 `
@@ -65,9 +65,12 @@ type DeleteSpaceParams struct {
 	OwnerID uuid.UUID `json:"owner_id"`
 }
 
-func (q *Queries) DeleteSpace(ctx context.Context, arg DeleteSpaceParams) error {
-	_, err := q.db.Exec(ctx, deleteSpace, arg.ID, arg.OwnerID)
-	return err
+func (q *Queries) DeleteSpace(ctx context.Context, arg DeleteSpaceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSpace, arg.ID, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getInboxSpace = `-- name: GetInboxSpace :one
@@ -91,58 +94,6 @@ func (q *Queries) GetInboxSpace(ctx context.Context, ownerID uuid.UUID) (Space, 
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getSpaceByShortIDForUser = `-- name: GetSpaceByShortIDForUser :one
-SELECT
-    s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
-FROM spaces s
-LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
-WHERE s.short_id = $1 AND (s.owner_id = $2 OR sm.user_id = $2)
-`
-
-type GetSpaceByShortIDForUserParams struct {
-	ShortID string    `json:"short_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-type GetSpaceByShortIDForUserRow struct {
-	ID            uuid.UUID `json:"id"`
-	ShortID       string    `json:"short_id"`
-	OwnerID       uuid.UUID `json:"owner_id"`
-	Name          string    `json:"name"`
-	Icon          string    `json:"icon"`
-	IsInbox       bool      `json:"is_inbox"`
-	Visibility    string    `json:"visibility"`
-	PublicSlug    *string   `json:"public_slug"`
-	SortOrder     int32     `json:"sort_order"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	ItemCount     int32     `json:"item_count"`
-	UnplacedCount int32     `json:"unplaced_count"`
-}
-
-func (q *Queries) GetSpaceByShortIDForUser(ctx context.Context, arg GetSpaceByShortIDForUserParams) (GetSpaceByShortIDForUserRow, error) {
-	row := q.db.QueryRow(ctx, getSpaceByShortIDForUser, arg.ShortID, arg.UserID)
-	var i GetSpaceByShortIDForUserRow
-	err := row.Scan(
-		&i.ID,
-		&i.ShortID,
-		&i.OwnerID,
-		&i.Name,
-		&i.Icon,
-		&i.IsInbox,
-		&i.Visibility,
-		&i.PublicSlug,
-		&i.SortOrder,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.ItemCount,
-		&i.UnplacedCount,
 	)
 	return i, err
 }
@@ -197,6 +148,89 @@ func (q *Queries) GetSpaceForUser(ctx context.Context, arg GetSpaceForUserParams
 		&i.UnplacedCount,
 	)
 	return i, err
+}
+
+const getSpaceWritableByUser = `-- name: GetSpaceWritableByUser :one
+SELECT
+    s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at,
+    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
+    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE s.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor')
+`
+
+type GetSpaceWritableByUserParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+type GetSpaceWritableByUserRow struct {
+	ID            uuid.UUID `json:"id"`
+	ShortID       string    `json:"short_id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	Name          string    `json:"name"`
+	Icon          string    `json:"icon"`
+	IsInbox       bool      `json:"is_inbox"`
+	Visibility    string    `json:"visibility"`
+	PublicSlug    *string   `json:"public_slug"`
+	SortOrder     int32     `json:"sort_order"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ItemCount     int32     `json:"item_count"`
+	UnplacedCount int32     `json:"unplaced_count"`
+}
+
+func (q *Queries) GetSpaceWritableByUser(ctx context.Context, arg GetSpaceWritableByUserParams) (GetSpaceWritableByUserRow, error) {
+	row := q.db.QueryRow(ctx, getSpaceWritableByUser, arg.ID, arg.UserID)
+	var i GetSpaceWritableByUserRow
+	err := row.Scan(
+		&i.ID,
+		&i.ShortID,
+		&i.OwnerID,
+		&i.Name,
+		&i.Icon,
+		&i.IsInbox,
+		&i.Visibility,
+		&i.PublicSlug,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ItemCount,
+		&i.UnplacedCount,
+	)
+	return i, err
+}
+
+const listSpaceMediaPaths = `-- name: ListSpaceMediaPaths :many
+SELECT media_path, thumb_path
+FROM items
+WHERE space_id = $1 AND (media_path <> '' OR thumb_path <> '')
+`
+
+type ListSpaceMediaPathsRow struct {
+	MediaPath string `json:"media_path"`
+	ThumbPath string `json:"thumb_path"`
+}
+
+func (q *Queries) ListSpaceMediaPaths(ctx context.Context, spaceID uuid.UUID) ([]ListSpaceMediaPathsRow, error) {
+	rows, err := q.db.Query(ctx, listSpaceMediaPaths, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSpaceMediaPathsRow{}
+	for rows.Next() {
+		var i ListSpaceMediaPathsRow
+		if err := rows.Scan(&i.MediaPath, &i.ThumbPath); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listSpacesForUser = `-- name: ListSpacesForUser :many

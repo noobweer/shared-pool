@@ -22,14 +22,14 @@ FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE s.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
 
--- name: GetSpaceByShortIDForUser :one
+-- name: GetSpaceWritableByUser :one
 SELECT
     s.*,
     (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
     (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
-WHERE s.short_id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
+WHERE s.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor');
 
 -- name: GetInboxSpace :one
 SELECT * FROM spaces
@@ -47,6 +47,11 @@ SET
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 
--- name: DeleteSpace :exec
+-- name: ListSpaceMediaPaths :many
+SELECT media_path, thumb_path
+FROM items
+WHERE space_id = $1 AND (media_path <> '' OR thumb_path <> '');
+
+-- name: DeleteSpace :execrows
 DELETE FROM spaces
 WHERE id = $1 AND owner_id = $2 AND is_inbox = FALSE;

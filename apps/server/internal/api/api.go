@@ -12,6 +12,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shared-pool/server/internal/ai"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
@@ -21,6 +23,7 @@ import (
 )
 
 type Server struct {
+	Pool          *pgxpool.Pool
 	Queries       *db.Queries
 	Extractor     *extract.Extractor
 	Media         *media.Store
@@ -59,6 +62,13 @@ func (s *Server) registerHealth(api huma.API) {
 		Path:        "/api/v1/health",
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, input *struct{}) (*HealthOutput, error) {
+		if s.Pool != nil {
+			pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			if err := s.Pool.Ping(pingCtx); err != nil {
+				return nil, huma.Error503ServiceUnavailable("database unavailable", err)
+			}
+		}
 		out := &HealthOutput{}
 		out.Body.Status = "ok"
 		return out, nil
@@ -164,7 +174,7 @@ func (s *Server) createSessionCookie(ctx context.Context, userID uuid.UUID) (htt
 	}, nil
 }
 
-func (s *Server) seedDefaultSpaces(ctx context.Context, userID uuid.UUID) {
+func (s *Server) seedDefaultSpaces(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
 	defaults := []struct {
 		name    string
 		icon    string
@@ -177,7 +187,7 @@ func (s *Server) seedDefaultSpaces(ctx context.Context, userID uuid.UUID) {
 		{"References", "bookmark", false, 3},
 	}
 	for _, d := range defaults {
-		_, _ = s.Queries.CreateSpace(ctx, db.CreateSpaceParams{
+		if _, err := q.CreateSpace(ctx, db.CreateSpaceParams{
 			ShortID:    shortid.New(6),
 			OwnerID:    userID,
 			Name:       d.name,
@@ -185,8 +195,16 @@ func (s *Server) seedDefaultSpaces(ctx context.Context, userID uuid.UUID) {
 			IsInbox:    d.isInbox,
 			Visibility: "private",
 			SortOrder:  d.order,
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func (s *Server) registerAuth(api huma.API) {
@@ -222,16 +240,32 @@ func (s *Server) registerAuth(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("hash password", err)
 		}
-		user, err := s.Queries.CreateUser(ctx, db.CreateUserParams{
+
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("begin setup transaction", err)
+		}
+		defer tx.Rollback(ctx)
+		q := s.Queries.WithTx(tx)
+
+		user, err := q.CreateUser(ctx, db.CreateUserParams{
 			Email:        strings.TrimSpace(strings.ToLower(input.Body.Email)),
 			PasswordHash: hash,
 			DisplayName:  strings.TrimSpace(input.Body.DisplayName),
 			Role:         "owner",
 		})
 		if err != nil {
+			if isUniqueViolation(err) {
+				return nil, huma.Error409Conflict("instance already initialized")
+			}
 			return nil, huma.Error400BadRequest("could not create owner", err)
 		}
-		s.seedDefaultSpaces(ctx, user.ID)
+		if err := s.seedDefaultSpaces(ctx, q, user.ID); err != nil {
+			return nil, huma.Error500InternalServerError("seed default spaces", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, huma.Error500InternalServerError("commit setup", err)
+		}
 
 		cookie, err := s.createSessionCookie(ctx, user.ID)
 		if err != nil {
@@ -248,28 +282,43 @@ func (s *Server) registerAuth(api huma.API) {
 		Path:        "/api/v1/auth/register",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, input *RegisterInput) (*AuthUserOutput, error) {
-		inv, err := s.Queries.GetValidInvite(ctx, strings.TrimSpace(input.Body.InviteCode))
-		if err != nil {
-			return nil, huma.Error400BadRequest("invalid or expired invite code")
-		}
+		inviteCode := strings.TrimSpace(input.Body.InviteCode)
 		hash, err := auth.HashPassword(input.Body.Password)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("hash password", err)
 		}
-		user, err := s.Queries.CreateUser(ctx, db.CreateUserParams{
+
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("begin registration transaction", err)
+		}
+		defer tx.Rollback(ctx)
+		q := s.Queries.WithTx(tx)
+
+		user, err := q.CreateUser(ctx, db.CreateUserParams{
 			Email:        strings.TrimSpace(strings.ToLower(input.Body.Email)),
 			PasswordHash: hash,
 			DisplayName:  strings.TrimSpace(input.Body.DisplayName),
 			Role:         "member",
 		})
 		if err != nil {
-			return nil, huma.Error409Conflict("email already registered")
+			if isUniqueViolation(err) {
+				return nil, huma.Error409Conflict("email already registered")
+			}
+			return nil, huma.Error400BadRequest("could not register user", err)
 		}
-		_ = s.Queries.MarkInviteUsed(ctx, db.MarkInviteUsedParams{
-			Code:   inv.Code,
+		if _, err := q.ClaimInvite(ctx, db.ClaimInviteParams{
+			Code:   inviteCode,
 			UsedBy: uuid.NullUUID{UUID: user.ID, Valid: true},
-		})
-		s.seedDefaultSpaces(ctx, user.ID)
+		}); err != nil {
+			return nil, huma.Error400BadRequest("invalid or expired invite code")
+		}
+		if err := s.seedDefaultSpaces(ctx, q, user.ID); err != nil {
+			return nil, huma.Error500InternalServerError("seed default spaces", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, huma.Error500InternalServerError("commit registration", err)
+		}
 
 		cookie, err := s.createSessionCookie(ctx, user.ID)
 		if err != nil {
@@ -287,7 +336,11 @@ func (s *Server) registerAuth(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, input *LoginInput) (*AuthUserOutput, error) {
 		user, err := s.Queries.GetUserByEmail(ctx, strings.TrimSpace(input.Body.Email))
-		if err != nil || !auth.VerifyPassword(input.Body.Password, user.PasswordHash) {
+		if err != nil {
+			auth.VerifyDummy(input.Body.Password)
+			return nil, huma.Error401Unauthorized("invalid email or password")
+		}
+		if !auth.VerifyPassword(input.Body.Password, user.PasswordHash) {
 			return nil, huma.Error401Unauthorized("invalid email or password")
 		}
 		cookie, err := s.createSessionCookie(ctx, user.ID)
@@ -320,6 +373,8 @@ func (s *Server) registerAuth(api huma.API) {
 				Value:    "",
 				Path:     "/",
 				HttpOnly: true,
+				Secure:   s.SecureCookies,
+				SameSite: http.SameSiteLaxMode,
 				MaxAge:   -1,
 			},
 		}, nil
@@ -637,7 +692,17 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		_ = s.Queries.DeleteSpace(ctx, db.DeleteSpaceParams{ID: input.ID, OwnerID: u.ID})
+		mediaPaths, _ := s.Queries.ListSpaceMediaPaths(ctx, input.ID)
+		deleted, err := s.Queries.DeleteSpace(ctx, db.DeleteSpaceParams{ID: input.ID, OwnerID: u.ID})
+		if err != nil {
+			return nil, huma.Error500InternalServerError("delete space", err)
+		}
+		if deleted == 0 {
+			return nil, huma.Error404NotFound("space not found or cannot delete inbox")
+		}
+		for _, p := range mediaPaths {
+			s.Media.Delete(p.MediaPath, p.ThumbPath)
+		}
 		return &struct{}{}, nil
 	})
 }
@@ -697,11 +762,11 @@ type ListTagsOutput struct {
 	}
 }
 
-func (s *Server) resolveTargetSpace(ctx context.Context, userID uuid.UUID, spaceID *uuid.UUID) (uuid.UUID, string, string, error) {
+func (s *Server) resolveWritableSpace(ctx context.Context, userID uuid.UUID, spaceID *uuid.UUID) (uuid.UUID, string, string, error) {
 	if spaceID != nil && *spaceID != uuid.Nil {
-		sp, err := s.Queries.GetSpaceForUser(ctx, db.GetSpaceForUserParams{ID: *spaceID, UserID: userID})
+		sp, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: *spaceID, UserID: userID})
 		if err != nil {
-			return uuid.Nil, "", "", huma.Error404NotFound("target space not found")
+			return uuid.Nil, "", "", huma.Error404NotFound("target space not found or read-only")
 		}
 		return sp.ID, sp.Name, sp.ShortID, nil
 	}
@@ -793,7 +858,7 @@ func (s *Server) registerItems(api huma.API) {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
 
-		spaceID, spaceName, spaceShortID, err := s.resolveTargetSpace(ctx, u.ID, input.Body.SpaceID)
+		spaceID, spaceName, spaceShortID, err := s.resolveWritableSpace(ctx, u.ID, input.Body.SpaceID)
 		if err != nil {
 			return nil, err
 		}
@@ -881,6 +946,7 @@ func (s *Server) registerItems(api huma.API) {
 			RawMeta:          rawMetaBytes,
 		})
 		if err != nil {
+			s.Media.Delete(mediaPath, thumbPath)
 			return nil, huma.Error500InternalServerError("create item", err)
 		}
 
@@ -958,7 +1024,7 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		existing, err := s.Queries.GetItemByIDForUser(ctx, db.GetItemByIDForUserParams{ID: input.ID, UserID: u.ID})
+		existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: input.ID, UserID: u.ID})
 		if err != nil {
 			return nil, huma.Error404NotFound("item not found")
 		}
@@ -975,9 +1041,9 @@ func (s *Server) registerItems(api huma.API) {
 		spaceName := existing.SpaceName
 		spaceShortID := existing.SpaceShortID
 		if input.Body.SpaceID != nil {
-			sp, err := s.Queries.GetSpaceForUser(ctx, db.GetSpaceForUserParams{ID: *input.Body.SpaceID, UserID: u.ID})
+			sp, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: *input.Body.SpaceID, UserID: u.ID})
 			if err != nil {
-				return nil, huma.Error404NotFound("target space not found")
+				return nil, huma.Error404NotFound("target space not found or read-only")
 			}
 			params.SpaceID = uuid.NullUUID{UUID: sp.ID, Valid: true}
 			spaceName = sp.Name
@@ -1008,11 +1074,11 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		existing, err := s.Queries.GetItemByIDForUser(ctx, db.GetItemByIDForUserParams{ID: input.ID, UserID: u.ID})
+		existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: input.ID, UserID: u.ID})
 		if err != nil {
 			return nil, huma.Error404NotFound("item not found")
 		}
-		if err := s.Queries.DeleteItem(ctx, existing.ID); err != nil {
+		if err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{ID: existing.ID, SpaceID: existing.SpaceID}); err != nil {
 			return nil, huma.Error500InternalServerError("delete item", err)
 		}
 		s.Media.Delete(existing.MediaPath, existing.ThumbPath)
@@ -1059,10 +1125,16 @@ func (s *Server) registerUploadHandler(mux *http.ServeMux) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "authentication required"})
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 26<<20)
 		if err := r.ParseMultipartForm(25 << 20); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "invalid multipart form"})
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"detail": "file too large or invalid multipart form"})
 			return
 		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
 		file, header, err := r.FormFile("file")
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "missing file field"})
@@ -1076,7 +1148,7 @@ func (s *Server) registerUploadHandler(mux *http.ServeMux) {
 				spacePtr = &parsed
 			}
 		}
-		spaceID, spaceName, spaceShortID, err := s.resolveTargetSpace(ctx, u.ID, spacePtr)
+		spaceID, spaceName, spaceShortID, err := s.resolveWritableSpace(ctx, u.ID, spacePtr)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"detail": "target space not found"})
 			return

@@ -29,12 +29,29 @@ JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE i.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
 
+-- name: GetItemWritableByUser :one
+SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE i.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor');
+
 -- name: GetItemByShortIDForUser :one
 SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE i.short_id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
+
+-- name: CanUserAccessMediaPath :one
+SELECT EXISTS (
+    SELECT 1
+    FROM items i
+    JOIN spaces s ON s.id = i.space_id
+    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+    WHERE (i.media_path = $2 OR i.thumb_path = $2)
+      AND (s.owner_id = $1 OR sm.user_id = $1)
+) AS allowed;
 
 -- name: ListItems :many
 SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
@@ -68,10 +85,17 @@ OFFSET sqlc.arg('offset_count');
 UPDATE items
 SET
     space_id = COALESCE(sqlc.narg('space_id'), space_id),
+    section_id = CASE
+        WHEN sqlc.narg('space_id')::uuid IS NOT NULL AND sqlc.narg('space_id')::uuid <> space_id THEN NULL
+        ELSE section_id
+    END,
+    canvas_placed = CASE
+        WHEN sqlc.narg('space_id')::uuid IS NOT NULL AND sqlc.narg('space_id')::uuid <> space_id THEN FALSE
+        ELSE COALESCE(sqlc.narg('canvas_placed'), canvas_placed)
+    END,
     title = COALESCE(sqlc.narg('title'), title),
     user_note = COALESCE(sqlc.narg('user_note'), user_note),
     tags = COALESCE(sqlc.narg('tags'), tags),
-    canvas_placed = COALESCE(sqlc.narg('canvas_placed'), canvas_placed),
     canvas_x = COALESCE(sqlc.narg('canvas_x'), canvas_x),
     canvas_y = COALESCE(sqlc.narg('canvas_y'), canvas_y),
     canvas_w = COALESCE(sqlc.narg('canvas_w'), canvas_w),
@@ -79,8 +103,8 @@ SET
 WHERE id = sqlc.arg('id')
 RETURNING *;
 
--- name: DeleteItem :exec
-DELETE FROM items WHERE id = $1;
+-- name: DeleteItemScoped :exec
+DELETE FROM items WHERE id = $1 AND space_id = $2;
 
 -- name: ListTagsForUser :many
 SELECT tag::text AS tag, COUNT(*)::int AS count
@@ -96,16 +120,16 @@ GROUP BY tag
 ORDER BY count DESC, tag ASC
 LIMIT 100;
 
--- name: UpdateItemCanvasPlacement :one
+-- name: UpdateItemCanvasPlacementScoped :one
 UPDATE items
 SET
-    section_id = $2,
-    canvas_placed = $3,
-    canvas_x = $4,
-    canvas_y = $5,
-    canvas_w = $6,
+    section_id = $3,
+    canvas_placed = $4,
+    canvas_x = $5,
+    canvas_y = $6,
+    canvas_w = $7,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND space_id = $2
 RETURNING *;
 
 -- name: MoveItemToSpaceAndSection :one
@@ -118,27 +142,46 @@ SET
 WHERE id = $1
 RETURNING *;
 
--- name: ListPendingEnrichmentItems :many
-SELECT * FROM items
-WHERE enrichment_status = 'pending'
-ORDER BY created_at ASC
+-- name: ListPendingEnrichmentForNextUser :many
+WITH next_owner AS (
+    SELECT created_by
+    FROM items
+    WHERE enrichment_status = 'pending'
+    ORDER BY created_at ASC
+    LIMIT 1
+)
+SELECT i.*
+FROM items i
+JOIN next_owner n ON n.created_by = i.created_by
+WHERE i.enrichment_status = 'pending'
+ORDER BY i.created_at ASC
 LIMIT $1;
 
--- name: CountPendingEnrichment :one
-SELECT COUNT(*)::int FROM items WHERE enrichment_status IN ('pending', 'processing');
+-- name: ReapStuckProcessingItems :exec
+UPDATE items
+SET enrichment_status = 'pending', updated_at = NOW()
+WHERE enrichment_status = 'processing'
+  AND updated_at < NOW() - INTERVAL '5 minutes';
+
+-- name: CountPendingEnrichmentForUser :one
+SELECT COUNT(*)::int
+FROM items
+WHERE created_by = $1 AND enrichment_status IN ('pending', 'processing');
 
 -- name: MarkItemsProcessing :exec
 UPDATE items
 SET enrichment_status = 'processing', updated_at = NOW()
 WHERE id = ANY($1::uuid[]);
 
--- name: UpdateItemEnrichment :exec
+-- name: MergeItemEnrichment :exec
 UPDATE items
 SET
     title = CASE WHEN sqlc.arg('title')::text <> '' THEN sqlc.arg('title')::text ELSE title END,
     ai_summary = CASE WHEN kind = 'youtube' THEN '' ELSE sqlc.arg('ai_summary')::text END,
     user_note_en = sqlc.arg('user_note_en')::text,
-    tags = sqlc.arg('tags')::text[],
+    tags = ARRAY(
+        SELECT DISTINCT t FROM unnest(tags || sqlc.arg('tags')::text[]) AS t WHERE t <> ''
+    ),
     enrichment_status = sqlc.arg('enrichment_status')::text,
     updated_at = NOW()
 WHERE id = sqlc.arg('id');
@@ -164,11 +207,9 @@ ORDER BY i.canvas_y ASC, i.canvas_x ASC, i.created_at DESC
 LIMIT 50;
 
 -- name: GetSpaceByNameOrShortIDForUser :one
-SELECT *
+SELECT s.*
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE (s.owner_id = $2 OR sm.user_id = $2)
   AND (LOWER(s.name) = LOWER($1) OR LOWER(s.short_id) = LOWER($1))
 LIMIT 1;
-
-

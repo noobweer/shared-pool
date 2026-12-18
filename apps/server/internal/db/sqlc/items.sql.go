@@ -12,12 +12,37 @@ import (
 	"github.com/google/uuid"
 )
 
-const countPendingEnrichment = `-- name: CountPendingEnrichment :one
-SELECT COUNT(*)::int FROM items WHERE enrichment_status IN ('pending', 'processing')
+const canUserAccessMediaPath = `-- name: CanUserAccessMediaPath :one
+SELECT EXISTS (
+    SELECT 1
+    FROM items i
+    JOIN spaces s ON s.id = i.space_id
+    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+    WHERE (i.media_path = $2 OR i.thumb_path = $2)
+      AND (s.owner_id = $1 OR sm.user_id = $1)
+) AS allowed
 `
 
-func (q *Queries) CountPendingEnrichment(ctx context.Context) (int32, error) {
-	row := q.db.QueryRow(ctx, countPendingEnrichment)
+type CanUserAccessMediaPathParams struct {
+	UserID    uuid.UUID `json:"user_id"`
+	MediaPath string    `json:"media_path"`
+}
+
+func (q *Queries) CanUserAccessMediaPath(ctx context.Context, arg CanUserAccessMediaPathParams) (bool, error) {
+	row := q.db.QueryRow(ctx, canUserAccessMediaPath, arg.UserID, arg.MediaPath)
+	var allowed bool
+	err := row.Scan(&allowed)
+	return allowed, err
+}
+
+const countPendingEnrichmentForUser = `-- name: CountPendingEnrichmentForUser :one
+SELECT COUNT(*)::int
+FROM items
+WHERE created_by = $1 AND enrichment_status IN ('pending', 'processing')
+`
+
+func (q *Queries) CountPendingEnrichmentForUser(ctx context.Context, createdBy uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countPendingEnrichmentForUser, createdBy)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -125,12 +150,17 @@ func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, e
 	return i, err
 }
 
-const deleteItem = `-- name: DeleteItem :exec
-DELETE FROM items WHERE id = $1
+const deleteItemScoped = `-- name: DeleteItemScoped :exec
+DELETE FROM items WHERE id = $1 AND space_id = $2
 `
 
-func (q *Queries) DeleteItem(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteItem, id)
+type DeleteItemScopedParams struct {
+	ID      uuid.UUID `json:"id"`
+	SpaceID uuid.UUID `json:"space_id"`
+}
+
+func (q *Queries) DeleteItemScoped(ctx context.Context, arg DeleteItemScopedParams) error {
+	_, err := q.db.Exec(ctx, deleteItemScoped, arg.ID, arg.SpaceID)
 	return err
 }
 
@@ -381,8 +411,90 @@ func (q *Queries) GetItemByShortIDForUser(ctx context.Context, arg GetItemByShor
 	return i, err
 }
 
+const getItemWritableByUser = `-- name: GetItemWritableByUser :one
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE i.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor')
+`
+
+type GetItemWritableByUserParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+type GetItemWritableByUserRow struct {
+	ID               uuid.UUID     `json:"id"`
+	ShortID          string        `json:"short_id"`
+	SpaceID          uuid.UUID     `json:"space_id"`
+	SectionID        uuid.NullUUID `json:"section_id"`
+	CreatedBy        uuid.UUID     `json:"created_by"`
+	Kind             string        `json:"kind"`
+	Url              *string       `json:"url"`
+	CanonicalUrl     *string       `json:"canonical_url"`
+	Domain           string        `json:"domain"`
+	Title            string        `json:"title"`
+	AiSummary        string        `json:"ai_summary"`
+	UserNote         string        `json:"user_note"`
+	UserNoteEn       string        `json:"user_note_en"`
+	Tags             []string      `json:"tags"`
+	MediaPath        string        `json:"media_path"`
+	ThumbPath        string        `json:"thumb_path"`
+	MediaWidth       int32         `json:"media_width"`
+	MediaHeight      int32         `json:"media_height"`
+	CanvasPlaced     bool          `json:"canvas_placed"`
+	CanvasX          float64       `json:"canvas_x"`
+	CanvasY          float64       `json:"canvas_y"`
+	CanvasW          float64       `json:"canvas_w"`
+	EnrichmentStatus string        `json:"enrichment_status"`
+	RawMeta          []byte        `json:"raw_meta"`
+	SearchVector     interface{}   `json:"search_vector"`
+	CreatedAt        time.Time     `json:"created_at"`
+	UpdatedAt        time.Time     `json:"updated_at"`
+	SpaceName        string        `json:"space_name"`
+	SpaceShortID     string        `json:"space_short_id"`
+}
+
+func (q *Queries) GetItemWritableByUser(ctx context.Context, arg GetItemWritableByUserParams) (GetItemWritableByUserRow, error) {
+	row := q.db.QueryRow(ctx, getItemWritableByUser, arg.ID, arg.UserID)
+	var i GetItemWritableByUserRow
+	err := row.Scan(
+		&i.ID,
+		&i.ShortID,
+		&i.SpaceID,
+		&i.SectionID,
+		&i.CreatedBy,
+		&i.Kind,
+		&i.Url,
+		&i.CanonicalUrl,
+		&i.Domain,
+		&i.Title,
+		&i.AiSummary,
+		&i.UserNote,
+		&i.UserNoteEn,
+		&i.Tags,
+		&i.MediaPath,
+		&i.ThumbPath,
+		&i.MediaWidth,
+		&i.MediaHeight,
+		&i.CanvasPlaced,
+		&i.CanvasX,
+		&i.CanvasY,
+		&i.CanvasW,
+		&i.EnrichmentStatus,
+		&i.RawMeta,
+		&i.SearchVector,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.SpaceName,
+		&i.SpaceShortID,
+	)
+	return i, err
+}
+
 const getSpaceByNameOrShortIDForUser = `-- name: GetSpaceByNameOrShortIDForUser :one
-SELECT id, short_id, owner_id, name, icon, is_inbox, visibility, public_slug, sort_order, s.created_at, updated_at, space_id, user_id, role, sm.created_at
+SELECT s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE (s.owner_id = $2 OR sm.user_id = $2)
@@ -395,27 +507,9 @@ type GetSpaceByNameOrShortIDForUserParams struct {
 	UserID uuid.UUID `json:"user_id"`
 }
 
-type GetSpaceByNameOrShortIDForUserRow struct {
-	ID          uuid.UUID     `json:"id"`
-	ShortID     string        `json:"short_id"`
-	OwnerID     uuid.UUID     `json:"owner_id"`
-	Name        string        `json:"name"`
-	Icon        string        `json:"icon"`
-	IsInbox     bool          `json:"is_inbox"`
-	Visibility  string        `json:"visibility"`
-	PublicSlug  *string       `json:"public_slug"`
-	SortOrder   int32         `json:"sort_order"`
-	CreatedAt   time.Time     `json:"created_at"`
-	UpdatedAt   time.Time     `json:"updated_at"`
-	SpaceID     uuid.NullUUID `json:"space_id"`
-	UserID      uuid.NullUUID `json:"user_id"`
-	Role        *string       `json:"role"`
-	CreatedAt_2 *time.Time    `json:"created_at_2"`
-}
-
-func (q *Queries) GetSpaceByNameOrShortIDForUser(ctx context.Context, arg GetSpaceByNameOrShortIDForUserParams) (GetSpaceByNameOrShortIDForUserRow, error) {
+func (q *Queries) GetSpaceByNameOrShortIDForUser(ctx context.Context, arg GetSpaceByNameOrShortIDForUserParams) (Space, error) {
 	row := q.db.QueryRow(ctx, getSpaceByNameOrShortIDForUser, arg.Lower, arg.UserID)
-	var i GetSpaceByNameOrShortIDForUserRow
+	var i Space
 	err := row.Scan(
 		&i.ID,
 		&i.ShortID,
@@ -428,10 +522,6 @@ func (q *Queries) GetSpaceByNameOrShortIDForUser(ctx context.Context, arg GetSpa
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.SpaceID,
-		&i.UserID,
-		&i.Role,
-		&i.CreatedAt_2,
 	)
 	return i, err
 }
@@ -717,15 +807,24 @@ func (q *Queries) ListItemsBySpaceRaw(ctx context.Context, spaceID uuid.UUID) ([
 	return items, nil
 }
 
-const listPendingEnrichmentItems = `-- name: ListPendingEnrichmentItems :many
-SELECT id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at FROM items
-WHERE enrichment_status = 'pending'
-ORDER BY created_at ASC
+const listPendingEnrichmentForNextUser = `-- name: ListPendingEnrichmentForNextUser :many
+WITH next_owner AS (
+    SELECT created_by
+    FROM items
+    WHERE enrichment_status = 'pending'
+    ORDER BY created_at ASC
+    LIMIT 1
+)
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at
+FROM items i
+JOIN next_owner n ON n.created_by = i.created_by
+WHERE i.enrichment_status = 'pending'
+ORDER BY i.created_at ASC
 LIMIT $1
 `
 
-func (q *Queries) ListPendingEnrichmentItems(ctx context.Context, limit int32) ([]Item, error) {
-	rows, err := q.db.Query(ctx, listPendingEnrichmentItems, limit)
+func (q *Queries) ListPendingEnrichmentForNextUser(ctx context.Context, limit int32) ([]Item, error) {
+	rows, err := q.db.Query(ctx, listPendingEnrichmentForNextUser, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -828,6 +927,41 @@ func (q *Queries) MarkItemsProcessing(ctx context.Context, dollar_1 []uuid.UUID)
 	return err
 }
 
+const mergeItemEnrichment = `-- name: MergeItemEnrichment :exec
+UPDATE items
+SET
+    title = CASE WHEN $1::text <> '' THEN $1::text ELSE title END,
+    ai_summary = CASE WHEN kind = 'youtube' THEN '' ELSE $2::text END,
+    user_note_en = $3::text,
+    tags = ARRAY(
+        SELECT DISTINCT t FROM unnest(tags || $4::text[]) AS t WHERE t <> ''
+    ),
+    enrichment_status = $5::text,
+    updated_at = NOW()
+WHERE id = $6
+`
+
+type MergeItemEnrichmentParams struct {
+	Title            string    `json:"title"`
+	AiSummary        string    `json:"ai_summary"`
+	UserNoteEn       string    `json:"user_note_en"`
+	Tags             []string  `json:"tags"`
+	EnrichmentStatus string    `json:"enrichment_status"`
+	ID               uuid.UUID `json:"id"`
+}
+
+func (q *Queries) MergeItemEnrichment(ctx context.Context, arg MergeItemEnrichmentParams) error {
+	_, err := q.db.Exec(ctx, mergeItemEnrichment,
+		arg.Title,
+		arg.AiSummary,
+		arg.UserNoteEn,
+		arg.Tags,
+		arg.EnrichmentStatus,
+		arg.ID,
+	)
+	return err
+}
+
 const moveItemToSpaceAndSection = `-- name: MoveItemToSpaceAndSection :one
 UPDATE items
 SET
@@ -886,6 +1020,18 @@ func (q *Queries) MoveItemToSpaceAndSection(ctx context.Context, arg MoveItemToS
 	return i, err
 }
 
+const reapStuckProcessingItems = `-- name: ReapStuckProcessingItems :exec
+UPDATE items
+SET enrichment_status = 'pending', updated_at = NOW()
+WHERE enrichment_status = 'processing'
+  AND updated_at < NOW() - INTERVAL '5 minutes'
+`
+
+func (q *Queries) ReapStuckProcessingItems(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, reapStuckProcessingItems)
+	return err
+}
+
 const resetItemEnrichment = `-- name: ResetItemEnrichment :exec
 UPDATE items
 SET enrichment_status = 'pending', updated_at = NOW()
@@ -901,10 +1047,17 @@ const updateItem = `-- name: UpdateItem :one
 UPDATE items
 SET
     space_id = COALESCE($1, space_id),
-    title = COALESCE($2, title),
-    user_note = COALESCE($3, user_note),
-    tags = COALESCE($4, tags),
-    canvas_placed = COALESCE($5, canvas_placed),
+    section_id = CASE
+        WHEN $1::uuid IS NOT NULL AND $1::uuid <> space_id THEN NULL
+        ELSE section_id
+    END,
+    canvas_placed = CASE
+        WHEN $1::uuid IS NOT NULL AND $1::uuid <> space_id THEN FALSE
+        ELSE COALESCE($2, canvas_placed)
+    END,
+    title = COALESCE($3, title),
+    user_note = COALESCE($4, user_note),
+    tags = COALESCE($5, tags),
     canvas_x = COALESCE($6, canvas_x),
     canvas_y = COALESCE($7, canvas_y),
     canvas_w = COALESCE($8, canvas_w),
@@ -915,10 +1068,10 @@ RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_u
 
 type UpdateItemParams struct {
 	SpaceID      uuid.NullUUID `json:"space_id"`
+	CanvasPlaced *bool         `json:"canvas_placed"`
 	Title        *string       `json:"title"`
 	UserNote     *string       `json:"user_note"`
 	Tags         []string      `json:"tags"`
-	CanvasPlaced *bool         `json:"canvas_placed"`
 	CanvasX      *float64      `json:"canvas_x"`
 	CanvasY      *float64      `json:"canvas_y"`
 	CanvasW      *float64      `json:"canvas_w"`
@@ -928,10 +1081,10 @@ type UpdateItemParams struct {
 func (q *Queries) UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, error) {
 	row := q.db.QueryRow(ctx, updateItem,
 		arg.SpaceID,
+		arg.CanvasPlaced,
 		arg.Title,
 		arg.UserNote,
 		arg.Tags,
-		arg.CanvasPlaced,
 		arg.CanvasX,
 		arg.CanvasY,
 		arg.CanvasW,
@@ -970,21 +1123,22 @@ func (q *Queries) UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, e
 	return i, err
 }
 
-const updateItemCanvasPlacement = `-- name: UpdateItemCanvasPlacement :one
+const updateItemCanvasPlacementScoped = `-- name: UpdateItemCanvasPlacementScoped :one
 UPDATE items
 SET
-    section_id = $2,
-    canvas_placed = $3,
-    canvas_x = $4,
-    canvas_y = $5,
-    canvas_w = $6,
+    section_id = $3,
+    canvas_placed = $4,
+    canvas_x = $5,
+    canvas_y = $6,
+    canvas_w = $7,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND space_id = $2
 RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at
 `
 
-type UpdateItemCanvasPlacementParams struct {
+type UpdateItemCanvasPlacementScopedParams struct {
 	ID           uuid.UUID     `json:"id"`
+	SpaceID      uuid.UUID     `json:"space_id"`
 	SectionID    uuid.NullUUID `json:"section_id"`
 	CanvasPlaced bool          `json:"canvas_placed"`
 	CanvasX      float64       `json:"canvas_x"`
@@ -992,9 +1146,10 @@ type UpdateItemCanvasPlacementParams struct {
 	CanvasW      float64       `json:"canvas_w"`
 }
 
-func (q *Queries) UpdateItemCanvasPlacement(ctx context.Context, arg UpdateItemCanvasPlacementParams) (Item, error) {
-	row := q.db.QueryRow(ctx, updateItemCanvasPlacement,
+func (q *Queries) UpdateItemCanvasPlacementScoped(ctx context.Context, arg UpdateItemCanvasPlacementScopedParams) (Item, error) {
+	row := q.db.QueryRow(ctx, updateItemCanvasPlacementScoped,
 		arg.ID,
+		arg.SpaceID,
 		arg.SectionID,
 		arg.CanvasPlaced,
 		arg.CanvasX,
@@ -1032,37 +1187,4 @@ func (q *Queries) UpdateItemCanvasPlacement(ctx context.Context, arg UpdateItemC
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const updateItemEnrichment = `-- name: UpdateItemEnrichment :exec
-UPDATE items
-SET
-    title = CASE WHEN $1::text <> '' THEN $1::text ELSE title END,
-    ai_summary = CASE WHEN kind = 'youtube' THEN '' ELSE $2::text END,
-    user_note_en = $3::text,
-    tags = $4::text[],
-    enrichment_status = $5::text,
-    updated_at = NOW()
-WHERE id = $6
-`
-
-type UpdateItemEnrichmentParams struct {
-	Title            string    `json:"title"`
-	AiSummary        string    `json:"ai_summary"`
-	UserNoteEn       string    `json:"user_note_en"`
-	Tags             []string  `json:"tags"`
-	EnrichmentStatus string    `json:"enrichment_status"`
-	ID               uuid.UUID `json:"id"`
-}
-
-func (q *Queries) UpdateItemEnrichment(ctx context.Context, arg UpdateItemEnrichmentParams) error {
-	_, err := q.db.Exec(ctx, updateItemEnrichment,
-		arg.Title,
-		arg.AiSummary,
-		arg.UserNoteEn,
-		arg.Tags,
-		arg.EnrichmentStatus,
-		arg.ID,
-	)
-	return err
 }

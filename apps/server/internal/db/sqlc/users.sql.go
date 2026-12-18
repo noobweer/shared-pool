@@ -12,6 +12,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const claimInvite = `-- name: ClaimInvite :one
+UPDATE invites
+SET used_by = $2, used_at = NOW()
+WHERE code = $1 AND used_by IS NULL AND expires_at > NOW()
+RETURNING code
+`
+
+type ClaimInviteParams struct {
+	Code   string        `json:"code"`
+	UsedBy uuid.NullUUID `json:"used_by"`
+}
+
+func (q *Queries) ClaimInvite(ctx context.Context, arg ClaimInviteParams) (string, error) {
+	row := q.db.QueryRow(ctx, claimInvite, arg.Code, arg.UsedBy)
+	var code string
+	err := row.Scan(&code)
+	return code, err
+}
+
 const countUsers = `-- name: CountUsers :one
 SELECT COUNT(*) FROM users
 `
@@ -155,6 +174,15 @@ func (q *Queries) DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) 
 	return err
 }
 
+const deleteExpiredSessions = `-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions WHERE expires_at <= NOW()
+`
+
+func (q *Queries) DeleteExpiredSessions(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteExpiredSessions)
+	return err
+}
+
 const deleteSession = `-- name: DeleteSession :exec
 DELETE FROM sessions WHERE token_hash = $1
 `
@@ -270,25 +298,6 @@ func (q *Queries) GetUserByTelegramID(ctx context.Context, telegramUserID *int64
 	return i, err
 }
 
-const getValidInvite = `-- name: GetValidInvite :one
-SELECT code, created_by, used_by, used_at, expires_at, created_at FROM invites
-WHERE code = $1 AND used_by IS NULL AND expires_at > NOW()
-`
-
-func (q *Queries) GetValidInvite(ctx context.Context, code string) (Invite, error) {
-	row := q.db.QueryRow(ctx, getValidInvite, code)
-	var i Invite
-	err := row.Scan(
-		&i.Code,
-		&i.CreatedBy,
-		&i.UsedBy,
-		&i.UsedAt,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const linkTelegramUser = `-- name: LinkTelegramUser :exec
 UPDATE users SET telegram_user_id = $2, updated_at = NOW() WHERE id = $1
 `
@@ -380,27 +389,23 @@ func (q *Queries) ListInvitesByCreator(ctx context.Context, createdBy uuid.UUID)
 	return items, nil
 }
 
-const markInviteUsed = `-- name: MarkInviteUsed :exec
-UPDATE invites
-SET used_by = $2, used_at = NOW()
-WHERE code = $1
-`
-
-type MarkInviteUsedParams struct {
-	Code   string        `json:"code"`
-	UsedBy uuid.NullUUID `json:"used_by"`
-}
-
-func (q *Queries) MarkInviteUsed(ctx context.Context, arg MarkInviteUsedParams) error {
-	_, err := q.db.Exec(ctx, markInviteUsed, arg.Code, arg.UsedBy)
-	return err
-}
-
 const touchAPIToken = `-- name: TouchAPIToken :exec
-UPDATE api_tokens SET last_used_at = NOW() WHERE token_hash = $1
+UPDATE api_tokens
+SET last_used_at = NOW()
+WHERE token_hash = $1
+  AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '5 minutes')
 `
 
 func (q *Queries) TouchAPIToken(ctx context.Context, tokenHash string) error {
 	_, err := q.db.Exec(ctx, touchAPIToken, tokenHash)
+	return err
+}
+
+const unlinkTelegramUser = `-- name: UnlinkTelegramUser :exec
+UPDATE users SET telegram_user_id = NULL, updated_at = NOW() WHERE id = $1
+`
+
+func (q *Queries) UnlinkTelegramUser(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, unlinkTelegramUser, id)
 	return err
 }

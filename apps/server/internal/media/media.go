@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/HugoSmits86/nativewebp"
@@ -18,8 +20,16 @@ import (
 )
 
 const (
-	MaxFullDim  = 2400
-	MaxThumbDim = 640
+	MaxFullDim   = 2400
+	MaxThumbDim  = 640
+	MaxRawBytes  = 25 << 20 // 25MB
+	MaxInputDim  = 12000
+	MaxInputPix  = 50_000_000 // 50MP decompression bomb guard
+)
+
+var (
+	ErrImageTooLarge = errors.New("image dimensions exceed safety limit")
+	ErrInvalidPath   = errors.New("invalid media path")
 )
 
 type StoredMedia struct {
@@ -34,17 +44,49 @@ type Store struct {
 }
 
 func NewStore(rootDir string) (*Store, error) {
-	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+	abs, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve media root: %w", err)
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
 		return nil, fmt.Errorf("create media root: %w", err)
 	}
-	return &Store{RootDir: rootDir}, nil
+	return &Store{RootDir: abs}, nil
 }
 
-// SaveImage decodes an uploaded/downloaded image and stores both full and thumbnail WebP files on disk.
+// SafeAbsPath validates that rel stays strictly inside RootDir (blocks ../ traversal).
+func (s *Store) SafeAbsPath(rel string) (string, error) {
+	if rel == "" || strings.ContainsRune(rel, '\x00') {
+		return "", ErrInvalidPath
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimLeft(rel, "/")))
+	if cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
+		return "", ErrInvalidPath
+	}
+	abs := filepath.Join(s.RootDir, cleaned)
+	prefix := filepath.Clean(s.RootDir) + string(filepath.Separator)
+	if !strings.HasPrefix(abs, prefix) {
+		return "", ErrInvalidPath
+	}
+	return abs, nil
+}
+
+// SaveImage validates pixel bounds (preventing decompression bombs) and stores full + thumbnail WebP.
 func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, 25<<20)) // 25MB limit
+	raw, err := io.ReadAll(io.LimitReader(r, MaxRawBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read image: %w", err)
+	}
+	if len(raw) > MaxRawBytes {
+		return nil, ErrImageTooLarge
+	}
+
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("decode image header: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxInputDim || cfg.Height > MaxInputDim || int64(cfg.Width)*int64(cfg.Height) > MaxInputPix {
+		return nil, ErrImageTooLarge
 	}
 
 	img, _, err := image.Decode(bytes.NewReader(raw))
@@ -63,20 +105,27 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 	thumbImg := resizeToMax(img, MaxThumbDim)
 
 	fullName := shortID + "_full.webp"
-	thumbName := shortID + "_thumb.webp"
-
-	if err := encodeWebP(filepath.Join(absDir, fullName), fullImg); err != nil {
-		// Fallback to JPEG if WebP encoding fails for an exotic image format.
+	fullPath := filepath.Join(absDir, fullName)
+	if err := encodeWebP(fullPath, fullImg); err != nil {
+		_ = os.Remove(fullPath)
 		fullName = shortID + "_full.jpg"
-		if jErr := encodeJPEG(filepath.Join(absDir, fullName), fullImg, 88); jErr != nil {
-			return nil, fmt.Errorf("encode full image: %w", err)
+		fullPath = filepath.Join(absDir, fullName)
+		if jErr := encodeJPEG(fullPath, fullImg, 88); jErr != nil {
+			_ = os.Remove(fullPath)
+			return nil, fmt.Errorf("encode full image: %w", jErr)
 		}
 	}
 
-	if err := encodeWebP(filepath.Join(absDir, thumbName), thumbImg); err != nil {
+	thumbName := shortID + "_thumb.webp"
+	thumbPath := filepath.Join(absDir, thumbName)
+	if err := encodeWebP(thumbPath, thumbImg); err != nil {
+		_ = os.Remove(thumbPath)
 		thumbName = shortID + "_thumb.jpg"
-		if jErr := encodeJPEG(filepath.Join(absDir, thumbName), thumbImg, 82); jErr != nil {
-			return nil, fmt.Errorf("encode thumb image: %w", err)
+		thumbPath = filepath.Join(absDir, thumbName)
+		if jErr := encodeJPEG(thumbPath, thumbImg, 82); jErr != nil {
+			_ = os.Remove(thumbPath)
+			_ = os.Remove(fullPath) // Avoid leaving orphan full image
+			return nil, fmt.Errorf("encode thumb image: %w", jErr)
 		}
 	}
 
@@ -91,11 +140,9 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 
 func (s *Store) Delete(relPaths ...string) {
 	for _, p := range relPaths {
-		if p == "" {
-			continue
+		if abs, err := s.SafeAbsPath(p); err == nil {
+			_ = os.Remove(abs)
 		}
-		clean := filepath.Clean(filepath.FromSlash(p))
-		_ = os.Remove(filepath.Join(s.RootDir, clean))
 	}
 }
 
@@ -123,8 +170,12 @@ func encodeWebP(path string, img image.Image) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return nativewebp.Encode(f, img, &nativewebp.Options{UseExtendedFormat: false})
+	err = nativewebp.Encode(f, img, &nativewebp.Options{UseExtendedFormat: false})
+	cErr := f.Close()
+	if err != nil {
+		return err
+	}
+	return cErr
 }
 
 func encodeJPEG(path string, img image.Image, quality int) error {
@@ -132,6 +183,10 @@ func encodeJPEG(path string, img image.Image, quality int) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return jpeg.Encode(f, img, &jpeg.Options{Quality: quality})
+	err = jpeg.Encode(f, img, &jpeg.Options{Quality: quality})
+	cErr := f.Close()
+	if err != nil {
+		return err
+	}
+	return cErr
 }

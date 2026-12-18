@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +42,13 @@ func New(token string, q *db.Queries, ext *extract.Extractor, m *media.Store, ai
 	}
 }
 
+func (b *Bot) sanitizeErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return strings.ReplaceAll(err.Error(), b.token, "<redacted>")
+}
+
 func (b *Bot) Start(ctx context.Context) {
 	if b.token == "" {
 		slog.Info("telegram bot idle (TELEGRAM_BOT_TOKEN not set)")
@@ -48,23 +56,38 @@ func (b *Bot) Start(ctx context.Context) {
 	}
 	slog.Info("telegram bot polling started")
 
+	jobs := make(chan *tgMessage, 32)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for msg := range jobs {
+				msgCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				b.handleMessage(msgCtx, msg)
+				cancel()
+			}
+		}()
+	}
+
 	var offset int64
+loop:
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			break loop
 		default:
 		}
 
 		updates, err := b.getUpdates(ctx, offset)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				break loop
 			}
-			slog.Warn("telegram getUpdates error", "err", err)
+			slog.Warn("telegram getUpdates error", "err", b.sanitizeErr(err))
 			select {
 			case <-ctx.Done():
-				return
+				break loop
 			case <-time.After(4 * time.Second):
 			}
 			continue
@@ -75,10 +98,17 @@ func (b *Bot) Start(ctx context.Context) {
 				offset = u.UpdateID + 1
 			}
 			if u.Message != nil {
-				b.handleMessage(ctx, u.Message)
+				select {
+				case jobs <- u.Message:
+				case <-ctx.Done():
+					break loop
+				}
 			}
 		}
 	}
+
+	close(jobs)
+	wg.Wait()
 }
 
 type tgUpdate struct {
@@ -87,12 +117,12 @@ type tgUpdate struct {
 }
 
 type tgMessage struct {
-	MessageID int64      `json:"message_id"`
-	From      *tgUser    `json:"from"`
-	Chat      tgChat     `json:"chat"`
-	Text      string     `json:"text"`
-	Caption   string     `json:"caption"`
-	Photo     []tgPhoto  `json:"photo"`
+	MessageID int64     `json:"message_id"`
+	From      *tgUser   `json:"from"`
+	Chat      tgChat    `json:"chat"`
+	Text      string    `json:"text"`
+	Caption   string    `json:"caption"`
+	Photo     []tgPhoto `json:"photo"`
 }
 
 type tgUser struct {
@@ -100,7 +130,8 @@ type tgUser struct {
 }
 
 type tgChat struct {
-	ID int64 `json:"id"`
+	ID   int64  `json:"id"`
+	Type string `json:"type"`
 }
 
 type tgPhoto struct {
@@ -160,7 +191,8 @@ var (
 )
 
 func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
-	if msg.From == nil {
+	// Strictly require private 1-on-1 DM chats to avoid leaking tokens/private references in groups.
+	if msg.From == nil || msg.Chat.Type != "private" {
 		return
 	}
 	tgID := msg.From.ID
@@ -170,13 +202,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		body = strings.TrimSpace(msg.Caption)
 	}
 
-	// /start
 	if strings.HasPrefix(body, "/start") {
-		b.reply(ctx, chatID, "Shared Pool Bot\n\n1. Create an API token in Shared Pool Settings.\n2. Link your account: /link sp_live_...\n3. Forward links or photos anytime (use #tags and @space optionally).")
+		b.reply(ctx, chatID, "Shared Pool Bot\n\n1. Create an API token in Shared Pool Settings.\n2. Link your account: /link sp_live_...\n3. Forward links or photos anytime (use #tags and @space optionally).\n4. Unlink anytime with /unlink.")
 		return
 	}
 
-	// /link <api_token>
 	if strings.HasPrefix(body, "/link") {
 		parts := strings.Fields(body)
 		if len(parts) < 2 {
@@ -196,18 +226,22 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 			b.reply(ctx, chatID, "Failed to link account.")
 			return
 		}
-		b.reply(ctx, chatID, fmt.Sprintf("Linked as %s. Forward links or photos anytime!", u.DisplayName))
+		b.reply(ctx, chatID, fmt.Sprintf("Linked as %s. You can delete your /link message now and forward links or photos anytime!", u.DisplayName))
 		return
 	}
 
-	// Require linked user for all other messages
 	user, err := b.queries.GetUserByTelegramID(ctx, &tgID)
 	if err != nil {
 		b.reply(ctx, chatID, "Not linked yet. Send /link <your_api_token> first.")
 		return
 	}
 
-	// /spaces
+	if strings.HasPrefix(body, "/unlink") {
+		_ = b.queries.UnlinkTelegramUser(ctx, user.ID)
+		b.reply(ctx, chatID, "Unlinked your Telegram account from Shared Pool.")
+		return
+	}
+
 	if strings.HasPrefix(body, "/spaces") {
 		spaces, err := b.queries.ListSpacesForUser(ctx, user.ID)
 		if err != nil {
@@ -222,7 +256,6 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		return
 	}
 
-	// Extract #tags, @space hint, and remaining personal note
 	tags, spaceHint, note := parseMetadata(body)
 	spaceID, spaceName, err := b.resolveTargetSpace(ctx, user.ID, spaceHint)
 	if err != nil {
@@ -292,7 +325,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 	cleanNote := strings.TrimSpace(strings.ReplaceAll(note, foundURL, ""))
 	extracted, err := b.extractor.Extract(ctx, foundURL)
 	if err != nil {
-		b.reply(ctx, chatID, "Invalid URL.")
+		b.reply(ctx, chatID, "URL is invalid or blocked.")
 		return
 	}
 
@@ -350,6 +383,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		RawMeta:          rawMetaBytes,
 	})
 	if err != nil {
+		b.media.Delete(mediaPath, thumbPath)
 		b.reply(ctx, chatID, "Failed to save link.")
 		return
 	}
@@ -406,14 +440,15 @@ func (b *Bot) resolveTargetSpace(ctx context.Context, userID uuid.UUID, hint str
 		lower := strings.ToLower(hint)
 		for _, sp := range spaces {
 			if strings.Contains(strings.ToLower(sp.Name), lower) {
-				return sp.ID, sp.Name, nil
+				if _, wErr := b.queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: sp.ID, UserID: userID}); wErr == nil {
+					return sp.ID, sp.Name, nil
+				}
 			}
 		}
 	}
-	for _, sp := range spaces {
-		if sp.IsInbox {
-			return sp.ID, sp.Name, nil
-		}
+	inbox, err := b.queries.GetInboxSpace(ctx, userID)
+	if err == nil {
+		return inbox.ID, inbox.Name, nil
 	}
 	return spaces[0].ID, spaces[0].Name, nil
 }

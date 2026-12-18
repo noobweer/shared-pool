@@ -59,12 +59,17 @@ func (q *Queries) CreateSection(ctx context.Context, arg CreateSectionParams) (S
 	return i, err
 }
 
-const deleteSection = `-- name: DeleteSection :exec
-DELETE FROM sections WHERE id = $1
+const deleteSectionScoped = `-- name: DeleteSectionScoped :exec
+DELETE FROM sections WHERE id = $1 AND space_id = $2
 `
 
-func (q *Queries) DeleteSection(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteSection, id)
+type DeleteSectionScopedParams struct {
+	ID      uuid.UUID `json:"id"`
+	SpaceID uuid.UUID `json:"space_id"`
+}
+
+func (q *Queries) DeleteSectionScoped(ctx context.Context, arg DeleteSectionScopedParams) error {
+	_, err := q.db.Exec(ctx, deleteSectionScoped, arg.ID, arg.SpaceID)
 	return err
 }
 
@@ -134,6 +139,39 @@ func (q *Queries) GetSectionForUser(ctx context.Context, arg GetSectionForUserPa
 	return i, err
 }
 
+const getSectionWritableByUser = `-- name: GetSectionWritableByUser :one
+SELECT sec.id, sec.short_id, sec.space_id, sec.title, sec.x, sec.y, sec.width, sec.height, sec.color, sec.z_index, sec.created_at, sec.updated_at
+FROM sections sec
+JOIN spaces s ON s.id = sec.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE sec.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor')
+`
+
+type GetSectionWritableByUserParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) GetSectionWritableByUser(ctx context.Context, arg GetSectionWritableByUserParams) (Section, error) {
+	row := q.db.QueryRow(ctx, getSectionWritableByUser, arg.ID, arg.UserID)
+	var i Section
+	err := row.Scan(
+		&i.ID,
+		&i.ShortID,
+		&i.SpaceID,
+		&i.Title,
+		&i.X,
+		&i.Y,
+		&i.Width,
+		&i.Height,
+		&i.Color,
+		&i.ZIndex,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const listSectionsBySpace = `-- name: ListSectionsBySpace :many
 SELECT id, short_id, space_id, title, x, y, width, height, color, z_index, created_at, updated_at FROM sections
 WHERE space_id = $1
@@ -173,77 +211,37 @@ func (q *Queries) ListSectionsBySpace(ctx context.Context, spaceID uuid.UUID) ([
 	return items, nil
 }
 
-const listSectionsForUser = `-- name: ListSectionsForUser :many
-SELECT sec.id, sec.short_id, sec.space_id, sec.title, sec.x, sec.y, sec.width, sec.height, sec.color, sec.z_index, sec.created_at, sec.updated_at
-FROM sections sec
-JOIN spaces s ON s.id = sec.space_id
-LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-WHERE s.owner_id = $1 OR sm.user_id = $1
-ORDER BY sec.created_at ASC
-`
-
-func (q *Queries) ListSectionsForUser(ctx context.Context, userID uuid.UUID) ([]Section, error) {
-	rows, err := q.db.Query(ctx, listSectionsForUser, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Section{}
-	for rows.Next() {
-		var i Section
-		if err := rows.Scan(
-			&i.ID,
-			&i.ShortID,
-			&i.SpaceID,
-			&i.Title,
-			&i.X,
-			&i.Y,
-			&i.Width,
-			&i.Height,
-			&i.Color,
-			&i.ZIndex,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const updateSection = `-- name: UpdateSection :one
+const updateSectionScoped = `-- name: UpdateSectionScoped :one
 UPDATE sections
 SET
-    title = COALESCE($2, title),
-    x = COALESCE($3, x),
-    y = COALESCE($4, y),
-    width = COALESCE($5, width),
-    height = COALESCE($6, height),
-    color = COALESCE($7, color),
-    z_index = COALESCE($8, z_index),
+    title = COALESCE($3, title),
+    x = COALESCE($4, x),
+    y = COALESCE($5, y),
+    width = COALESCE($6, width),
+    height = COALESCE($7, height),
+    color = COALESCE($8, color),
+    z_index = COALESCE($9, z_index),
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND space_id = $2
 RETURNING id, short_id, space_id, title, x, y, width, height, color, z_index, created_at, updated_at
 `
 
-type UpdateSectionParams struct {
-	ID     uuid.UUID `json:"id"`
-	Title  *string   `json:"title"`
-	X      *float64  `json:"x"`
-	Y      *float64  `json:"y"`
-	Width  *float64  `json:"width"`
-	Height *float64  `json:"height"`
-	Color  *string   `json:"color"`
-	ZIndex *int32    `json:"z_index"`
+type UpdateSectionScopedParams struct {
+	ID      uuid.UUID `json:"id"`
+	SpaceID uuid.UUID `json:"space_id"`
+	Title   *string   `json:"title"`
+	X       *float64  `json:"x"`
+	Y       *float64  `json:"y"`
+	Width   *float64  `json:"width"`
+	Height  *float64  `json:"height"`
+	Color   *string   `json:"color"`
+	ZIndex  *int32    `json:"z_index"`
 }
 
-func (q *Queries) UpdateSection(ctx context.Context, arg UpdateSectionParams) (Section, error) {
-	row := q.db.QueryRow(ctx, updateSection,
+func (q *Queries) UpdateSectionScoped(ctx context.Context, arg UpdateSectionScopedParams) (Section, error) {
+	row := q.db.QueryRow(ctx, updateSectionScoped,
 		arg.ID,
+		arg.SpaceID,
 		arg.Title,
 		arg.X,
 		arg.Y,
