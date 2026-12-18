@@ -283,6 +283,10 @@ func (s *Server) registerAuth(api huma.API) {
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, input *RegisterInput) (*AuthUserOutput, error) {
 		inviteCode := strings.TrimSpace(input.Body.InviteCode)
+		// Validate invite BEFORE running 64MB Argon2id or exposing email uniqueness (prevents enumeration + DoS).
+		if _, err := s.Queries.CheckInviteValid(ctx, inviteCode); err != nil {
+			return nil, huma.Error400BadRequest("invalid or expired invite code")
+		}
 		hash, err := auth.HashPassword(input.Body.Password)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("hash password", err)
@@ -295,6 +299,10 @@ func (s *Server) registerAuth(api huma.API) {
 		defer tx.Rollback(ctx)
 		q := s.Queries.WithTx(tx)
 
+		// Lock and re-verify invite before inserting user so invalid/raced invites always return 400 (never 409).
+		if _, err := q.LockValidInvite(ctx, inviteCode); err != nil {
+			return nil, huma.Error400BadRequest("invalid or expired invite code")
+		}
 		user, err := q.CreateUser(ctx, db.CreateUserParams{
 			Email:        strings.TrimSpace(strings.ToLower(input.Body.Email)),
 			PasswordHash: hash,
@@ -470,6 +478,22 @@ func (s *Server) registerAuth(api huma.API) {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
 		_ = s.Queries.DeleteAPIToken(ctx, db.DeleteAPITokenParams{ID: input.ID, UserID: u.ID})
+		return &struct{}{}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "unlink-telegram",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/auth/telegram",
+		Tags:        []string{"Auth"},
+	}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+		u, err := auth.RequireUser(ctx)
+		if err != nil {
+			return nil, huma.Error401Unauthorized("authentication required")
+		}
+		if err := s.Queries.UnlinkTelegramUser(ctx, u.ID); err != nil {
+			return nil, huma.Error500InternalServerError("unlink telegram", err)
+		}
 		return &struct{}{}, nil
 	})
 
@@ -872,7 +896,7 @@ func (s *Server) registerItems(api huma.API) {
 		if !input.Body.Force {
 			canon := extracted.CanonicalURL
 			existing, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
-				CreatedBy:    u.ID,
+				UserID:       u.ID,
 				CanonicalUrl: &canon,
 			})
 			if err == nil {

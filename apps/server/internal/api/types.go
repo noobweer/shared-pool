@@ -8,20 +8,22 @@ import (
 )
 
 type UserDTO struct {
-	ID          uuid.UUID `json:"id"`
-	Email       string    `json:"email"`
-	DisplayName string    `json:"display_name"`
-	Role        string    `json:"role"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID             uuid.UUID `json:"id"`
+	Email          string    `json:"email"`
+	DisplayName    string    `json:"display_name"`
+	Role           string    `json:"role"`
+	TelegramLinked bool      `json:"telegram_linked"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 func toUserDTO(u db.User) UserDTO {
 	return UserDTO{
-		ID:          u.ID,
-		Email:       u.Email,
-		DisplayName: u.DisplayName,
-		Role:        u.Role,
-		CreatedAt:   u.CreatedAt,
+		ID:             u.ID,
+		Email:          u.Email,
+		DisplayName:    u.DisplayName,
+		Role:           u.Role,
+		TelegramLinked: u.TelegramUserID != nil,
+		CreatedAt:      u.CreatedAt,
 	}
 }
 

@@ -168,13 +168,16 @@ const findDuplicateByCanonicalURL = `-- name: FindDuplicateByCanonicalURL :one
 SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
-WHERE i.created_by = $1 AND i.canonical_url = $2
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+WHERE i.created_by = $1
+  AND i.canonical_url = $2
+  AND (s.owner_id = $1 OR sm.user_id = $1)
 ORDER BY i.created_at DESC
 LIMIT 1
 `
 
 type FindDuplicateByCanonicalURLParams struct {
-	CreatedBy    uuid.UUID `json:"created_by"`
+	UserID       uuid.UUID `json:"user_id"`
 	CanonicalUrl *string   `json:"canonical_url"`
 }
 
@@ -211,7 +214,7 @@ type FindDuplicateByCanonicalURLRow struct {
 }
 
 func (q *Queries) FindDuplicateByCanonicalURL(ctx context.Context, arg FindDuplicateByCanonicalURLParams) (FindDuplicateByCanonicalURLRow, error) {
-	row := q.db.QueryRow(ctx, findDuplicateByCanonicalURL, arg.CreatedBy, arg.CanonicalUrl)
+	row := q.db.QueryRow(ctx, findDuplicateByCanonicalURL, arg.UserID, arg.CanonicalUrl)
 	var i FindDuplicateByCanonicalURLRow
 	err := row.Scan(
 		&i.ID,
@@ -931,8 +934,15 @@ const mergeItemEnrichment = `-- name: MergeItemEnrichment :exec
 UPDATE items
 SET
     title = CASE WHEN $1::text <> '' THEN $1::text ELSE title END,
-    ai_summary = CASE WHEN kind = 'youtube' THEN '' ELSE $2::text END,
-    user_note_en = $3::text,
+    ai_summary = CASE
+        WHEN kind = 'youtube' THEN ''
+        WHEN $2::text <> '' THEN $2::text
+        ELSE ai_summary
+    END,
+    user_note_en = CASE
+        WHEN $3::text <> '' THEN $3::text
+        ELSE user_note_en
+    END,
     tags = ARRAY(
         SELECT DISTINCT t FROM unnest(tags || $4::text[]) AS t WHERE t <> ''
     ),

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime"
 	"strings"
 	"sync"
@@ -188,12 +189,14 @@ func RequireBearerUser(ctx context.Context) (*db.User, error) {
 	return RequireUser(ctx)
 }
 
-// IPRateLimiter provides lightweight per-IP rate limiting for sensitive auth endpoints.
+// IPRateLimiter provides bounded, proxy-aware per-IP rate limiting for sensitive endpoints.
 type IPRateLimiter struct {
-	mu       sync.Mutex
-	limiters map[string]*visitor
-	r        rate.Limit
-	burst    int
+	mu          sync.Mutex
+	limiters    map[string]*visitor
+	r           rate.Limit
+	burst       int
+	maxEntries  int
+	lastCleanup time.Time
 }
 
 type visitor struct {
@@ -202,47 +205,91 @@ type visitor struct {
 }
 
 func NewIPRateLimiter(perMinute int, burst int) *IPRateLimiter {
-	rl := &IPRateLimiter{
-		limiters: make(map[string]*visitor),
-		r:        rate.Limit(float64(perMinute) / 60.0),
-		burst:    burst,
+	return &IPRateLimiter{
+		limiters:    make(map[string]*visitor),
+		r:           rate.Limit(float64(perMinute) / 60.0),
+		burst:       burst,
+		maxEntries:  4096,
+		lastCleanup: time.Now(),
 	}
-	return rl
 }
 
 func (rl *IPRateLimiter) Allow(r *http.Request) bool {
-	ip := clientIP(r)
+	return rl.AllowKey(ClientIP(r))
+}
+
+func (rl *IPRateLimiter) AllowKey(key string) bool {
+	now := time.Now()
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	if len(rl.limiters) > 4096 {
-		cutoff := time.Now().Add(-10 * time.Minute)
+	if now.Sub(rl.lastCleanup) >= time.Minute {
+		cutoff := now.Add(-10 * time.Minute)
 		for k, v := range rl.limiters {
 			if v.lastSeen.Before(cutoff) {
 				delete(rl.limiters, k)
 			}
 		}
+		rl.lastCleanup = now
 	}
 
-	v, ok := rl.limiters[ip]
+	v, ok := rl.limiters[key]
 	if !ok {
+		if len(rl.limiters) >= rl.maxEntries {
+			// Hard cap: evict oldest entry to prevent unbounded memory growth under header-flood DoS.
+			var oldestKey string
+			var oldestTime time.Time
+			for k, val := range rl.limiters {
+				if oldestKey == "" || val.lastSeen.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = val.lastSeen
+				}
+			}
+			if oldestKey != "" {
+				delete(rl.limiters, oldestKey)
+			}
+		}
 		v = &visitor{limiter: rate.NewLimiter(rl.r, rl.burst)}
-		rl.limiters[ip] = v
+		rl.limiters[key] = v
 	}
-	v.lastSeen = time.Now()
+	v.lastSeen = now
 	return v.limiter.Allow()
 }
 
-func clientIP(r *http.Request) string {
+func isTrustedProxyIP(raw string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+// ClientIP walks X-Forwarded-For from right to left, only trusting proxy headers when
+// RemoteAddr itself is a local/private reverse proxy (Traefik/Caddy), preventing leftmost spoof bypass.
+func ClientIP(r *http.Request) string {
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || remoteHost == "" {
+		remoteHost = r.RemoteAddr
+	}
+	if !isTrustedProxyIP(remoteHost) {
+		return remoteHost
+	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			if cand == "" {
+				continue
+			}
+			if !isTrustedProxyIP(cand) {
+				return cand
+			}
+		}
+		// All hops are private (e.g. local dev / LAN) — return leftmost valid IP
+		if first := strings.TrimSpace(parts[0]); first != "" {
 			return first
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
-	}
-	return r.RemoteAddr
+	return remoteHost
 }

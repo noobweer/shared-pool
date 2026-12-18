@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -30,9 +31,25 @@ func Load() Config {
 		mediaDir = abs
 	}
 
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		if pgHost := os.Getenv("PGHOST"); pgHost != "" {
+			u := &url.URL{
+				Scheme:   "postgres",
+				User:     url.UserPassword(getEnv("PGUSER", "sharedpool"), os.Getenv("PGPASSWORD")),
+				Host:     pgHost + ":" + getEnv("PGPORT", "5432"),
+				Path:     "/" + getEnv("PGDATABASE", "sharedpool"),
+				RawQuery: "sslmode=" + getEnv("PGSSLMODE", "disable"),
+			}
+			dbURL = u.String()
+		} else {
+			dbURL = "postgres://sharedpool:sharedpool@127.0.0.1:5432/sharedpool?sslmode=disable"
+		}
+	}
+
 	return Config{
 		Port:                 getEnv("PORT", "8080"),
-		DatabaseURL:          getEnv("DATABASE_URL", "postgres://sharedpool:sharedpool@127.0.0.1:5432/sharedpool?sslmode=disable"),
+		DatabaseURL:          dbURL,
 		MediaDir:             mediaDir,
 		PublicBaseURL:        getEnv("PUBLIC_BASE_URL", "http://localhost:5173"),
 		SessionSecret:        getEnv("SESSION_SECRET", "dev-secret-change-in-production"),

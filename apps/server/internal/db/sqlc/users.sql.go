@@ -12,6 +12,18 @@ import (
 	"github.com/google/uuid"
 )
 
+const checkInviteValid = `-- name: CheckInviteValid :one
+SELECT code FROM invites
+WHERE code = $1 AND used_by IS NULL AND expires_at > NOW()
+`
+
+func (q *Queries) CheckInviteValid(ctx context.Context, code string) (string, error) {
+	row := q.db.QueryRow(ctx, checkInviteValid, code)
+	var code_2 string
+	err := row.Scan(&code_2)
+	return code_2, err
+}
+
 const claimInvite = `-- name: ClaimInvite :one
 UPDATE invites
 SET used_by = $2, used_at = NOW()
@@ -387,6 +399,19 @@ func (q *Queries) ListInvitesByCreator(ctx context.Context, createdBy uuid.UUID)
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockValidInvite = `-- name: LockValidInvite :one
+SELECT code FROM invites
+WHERE code = $1 AND used_by IS NULL AND expires_at > NOW()
+FOR UPDATE
+`
+
+func (q *Queries) LockValidInvite(ctx context.Context, code string) (string, error) {
+	row := q.db.QueryRow(ctx, lockValidInvite, code)
+	var code_2 string
+	err := row.Scan(&code_2)
+	return code_2, err
 }
 
 const touchAPIToken = `-- name: TouchAPIToken :exec

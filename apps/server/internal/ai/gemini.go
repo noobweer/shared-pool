@@ -240,23 +240,37 @@ Items:
 	}
 
 	s.failCount = 0
-	raw := strings.TrimSpace(resp.Text())
+	raw := stripJSONFences(resp.Text())
 	var results []enrichResultItem
 	if err := json.Unmarshal([]byte(raw), &results); err != nil {
-		slog.Warn("gemini enrichment json parse failed", "err", err)
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		for _, it := range items {
-			_ = s.queries.MergeItemEnrichment(cleanupCtx, db.MergeItemEnrichmentParams{
-				ID:               it.ID,
-				Title:            "",
-				AiSummary:        it.AiSummary,
-				UserNoteEn:       it.UserNoteEn,
-				Tags:             []string{},
-				EnrichmentStatus: "failed",
+		// Retry text-only once if a multimodal batch got tripped by an image safety filter or malformed block
+		if len(parts) > 1 {
+			textResp, tErr := client.Models.GenerateContent(callCtx, s.model, []*genai.Content{
+				{Role: genai.RoleUser, Parts: parts[:1]},
+			}, &genai.GenerateContentConfig{
+				ResponseMIMEType: "application/json",
+				Temperature:      ptrFloat32(0.2),
 			})
+			if tErr == nil {
+				err = json.Unmarshal([]byte(stripJSONFences(textResp.Text())), &results)
+			}
 		}
-		return
+		if err != nil {
+			slog.Warn("gemini enrichment json parse failed", "err", err)
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			for _, it := range items {
+				_ = s.queries.MergeItemEnrichment(cleanupCtx, db.MergeItemEnrichmentParams{
+					ID:               it.ID,
+					Title:            "",
+					AiSummary:        it.AiSummary,
+					UserNoteEn:       it.UserNoteEn,
+					Tags:             []string{},
+					EnrichmentStatus: "failed",
+				})
+			}
+			return
+		}
 	}
 
 	handled := make(map[string]bool, len(results))
@@ -310,9 +324,9 @@ type TriageSuggestion struct {
 	Reason          string    `json:"reason"`
 }
 
-func (s *Service) SuggestInboxTriage(ctx context.Context, inboxItems []db.Item, spaces []db.ListSpacesForUserRow) ([]TriageSuggestion, string, error) {
-	targets := make([]db.ListSpacesForUserRow, 0, len(spaces))
-	spaceByID := make(map[string]db.ListSpacesForUserRow, len(spaces))
+func (s *Service) SuggestInboxTriage(ctx context.Context, inboxItems []db.Item, spaces []db.ListWritableSpacesForUserRow) ([]TriageSuggestion, string, error) {
+	targets := make([]db.ListWritableSpacesForUserRow, 0, len(spaces))
+	spaceByID := make(map[string]db.ListWritableSpacesForUserRow, len(spaces))
 	for _, sp := range spaces {
 		if sp.IsInbox {
 			continue
@@ -336,8 +350,8 @@ func (s *Service) SuggestInboxTriage(ctx context.Context, inboxItems []db.Item, 
 func (s *Service) triageWithGemini(
 	ctx context.Context,
 	inboxItems []db.Item,
-	targets []db.ListSpacesForUserRow,
-	spaceByID map[string]db.ListSpacesForUserRow,
+	targets []db.ListWritableSpacesForUserRow,
+	spaceByID map[string]db.ListWritableSpacesForUserRow,
 ) ([]TriageSuggestion, error) {
 	client, err := s.getClient(ctx)
 	if err != nil {
@@ -372,7 +386,7 @@ func (s *Service) triageWithGemini(
 		TargetSpaceID string `json:"target_space_id"`
 		Reason        string `json:"reason"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(resp.Text())), &raw); err != nil {
+	if err := json.Unmarshal([]byte(stripJSONFences(resp.Text())), &raw); err != nil {
 		return nil, err
 	}
 
@@ -399,8 +413,8 @@ func (s *Service) triageWithGemini(
 	return out, nil
 }
 
-func triageHeuristic(inboxItems []db.Item, targets []db.ListSpacesForUserRow) []TriageSuggestion {
-	findSpace := func(keywords ...string) db.ListSpacesForUserRow {
+func triageHeuristic(inboxItems []db.Item, targets []db.ListWritableSpacesForUserRow) []TriageSuggestion {
+	findSpace := func(keywords ...string) db.ListWritableSpacesForUserRow {
 		for _, sp := range targets {
 			lower := strings.ToLower(sp.Name)
 			for _, kw := range keywords {
@@ -415,7 +429,7 @@ func triageHeuristic(inboxItems []db.Item, targets []db.ListSpacesForUserRow) []
 	out := make([]TriageSuggestion, 0, len(inboxItems))
 	for _, it := range inboxItems {
 		haystack := strings.ToLower(it.Title + " " + it.UserNote + " " + strings.Join(it.Tags, " ") + " " + it.Domain)
-		var sp db.ListSpacesForUserRow
+		var sp db.ListWritableSpacesForUserRow
 		var reason string
 		switch {
 		case strings.Contains(haystack, "ios") || strings.Contains(haystack, "mobile") || strings.Contains(haystack, "android") || strings.Contains(haystack, "app"):
@@ -509,8 +523,14 @@ func (s *Service) BuildAutoOrganizePlan(ctx context.Context, items []db.Item, ex
 	palette := []string{"neutral", "blue", "emerald", "amber", "violet"}
 	cursorX := 60.0
 	cursorY := 60.0
+	for _, sec := range existingSections {
+		if bottom := sec.Y + sec.Height + 72.0; bottom > cursorY {
+			cursorY = bottom
+		}
+	}
 	rowMaxH := 0.0
 	secIdx := 0
+	newSecIdx := 0
 
 	plan := &AutoOrganizePlan{
 		Mode:       mode,
@@ -587,7 +607,8 @@ func (s *Service) BuildAutoOrganizePlan(ctx context.Context, items []db.Item, ex
 			if secH > rowMaxH {
 				rowMaxH = secH
 			}
-			if (secIdx+1)%2 == 0 {
+			newSecIdx++
+			if newSecIdx%2 == 0 {
 				cursorX = 60.0
 				cursorY += rowMaxH + 72.0
 				rowMaxH = 0
@@ -636,7 +657,7 @@ Existing Sections:
 		SectionTitle string   `json:"section_title"`
 		ItemIDs      []string `json:"item_ids"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(resp.Text())), &raw); err != nil {
+	if err := json.Unmarshal([]byte(stripJSONFences(resp.Text())), &raw); err != nil {
 		return nil, err
 	}
 
@@ -718,6 +739,19 @@ func cleanTagList(tags []string) []string {
 		}
 	}
 	return out
+}
+
+func stripJSONFences(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "```") {
+		if nl := strings.IndexByte(s, '\n'); nl != -1 {
+			s = s[nl+1:]
+		}
+		if idx := strings.LastIndex(s, "```"); idx != -1 {
+			s = s[:idx]
+		}
+	}
+	return strings.TrimSpace(s)
 }
 
 func ptrFloat32(v float32) *float32 {

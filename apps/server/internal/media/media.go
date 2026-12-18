@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -24,8 +25,11 @@ const (
 	MaxThumbDim  = 640
 	MaxRawBytes  = 25 << 20 // 25MB
 	MaxInputDim  = 12000
-	MaxInputPix  = 50_000_000 // 50MP decompression bomb guard
+	MaxInputPix  = 36_000_000 // 36MP decompression bomb guard
 )
+
+// Bound concurrent full-resolution image decodes to prevent OOM under burst uploads.
+var decodeSem = make(chan struct{}, max(2, min(4, runtime.GOMAXPROCS(0))))
 
 var (
 	ErrImageTooLarge = errors.New("image dimensions exceed safety limit")
@@ -88,6 +92,9 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxInputDim || cfg.Height > MaxInputDim || int64(cfg.Width)*int64(cfg.Height) > MaxInputPix {
 		return nil, ErrImageTooLarge
 	}
+
+	decodeSem <- struct{}{}
+	defer func() { <-decodeSem }()
 
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {

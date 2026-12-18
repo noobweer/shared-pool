@@ -351,7 +351,7 @@ func registerTools(s *mcp.Server, deps Deps) {
 
 		canon := extracted.CanonicalURL
 		if existing, err := deps.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
-			CreatedBy:    u.ID,
+			UserID:       u.ID,
 			CanonicalUrl: &canon,
 		}); err == nil {
 			b, _ := json.MarshalIndent(map[string]any{
@@ -455,7 +455,7 @@ func resolveItem(ctx context.Context, q *db.Queries, userID uuid.UUID, rawRef st
 
 	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
 		if _, canon, _, err := extract.CanonicalizeURL(ref); err == nil {
-			if r, err := q.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{CreatedBy: userID, CanonicalUrl: &canon}); err == nil {
+			if r, err := q.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{UserID: userID, CanonicalUrl: &canon}); err == nil {
 				return rowToItem(r.ID, r.ShortID, r.SpaceID, r.SectionID, r.CreatedBy, r.Kind, r.Url, r.CanonicalUrl, r.Domain, r.Title, r.AiSummary, r.UserNote, r.UserNoteEn, r.Tags, r.MediaPath, r.ThumbPath, r.MediaWidth, r.MediaHeight, r.CanvasPlaced, r.CanvasX, r.CanvasY, r.CanvasW, r.EnrichmentStatus, r.RawMeta, r.CreatedAt, r.UpdatedAt), r.SpaceName, nil
 			}
 		}

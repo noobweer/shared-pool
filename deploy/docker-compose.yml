@@ -26,7 +26,12 @@ services:
         condition: service_healthy
     environment:
       PORT: "8080"
-      DATABASE_URL: postgres://${POSTGRES_USER:-sharedpool}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-sharedpool}?sslmode=disable
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-sharedpool}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-sharedpool}
+      PGSSLMODE: disable
       MEDIA_DIR: /data/media
       PUBLIC_BASE_URL: https://${SITE_HOST:?set SITE_HOST in .env}
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}

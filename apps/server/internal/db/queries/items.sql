@@ -18,7 +18,10 @@ RETURNING *;
 SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
-WHERE i.created_by = $1 AND i.canonical_url = $2
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+WHERE i.created_by = $1
+  AND i.canonical_url = $2
+  AND (s.owner_id = $1 OR sm.user_id = $1)
 ORDER BY i.created_at DESC
 LIMIT 1;
 
@@ -177,8 +180,15 @@ WHERE id = ANY($1::uuid[]);
 UPDATE items
 SET
     title = CASE WHEN sqlc.arg('title')::text <> '' THEN sqlc.arg('title')::text ELSE title END,
-    ai_summary = CASE WHEN kind = 'youtube' THEN '' ELSE sqlc.arg('ai_summary')::text END,
-    user_note_en = sqlc.arg('user_note_en')::text,
+    ai_summary = CASE
+        WHEN kind = 'youtube' THEN ''
+        WHEN sqlc.arg('ai_summary')::text <> '' THEN sqlc.arg('ai_summary')::text
+        ELSE ai_summary
+    END,
+    user_note_en = CASE
+        WHEN sqlc.arg('user_note_en')::text <> '' THEN sqlc.arg('user_note_en')::text
+        ELSE user_note_en
+    END,
     tags = ARRAY(
         SELECT DISTINCT t FROM unnest(tags || sqlc.arg('tags')::text[]) AS t WHERE t <> ''
     ),

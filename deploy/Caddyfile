@@ -1,20 +1,31 @@
+{
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
 :80 {
-	encode zstd gzip
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
 
 	handle /healthz {
 		respond "ok" 200
 	}
 
-	# Proxy API, auth-gated media, streaming MCP, and OpenAPI docs to decoupled Go server
-	@backend path /api/* /media/* /mcp /docs /docs/* /openapi /openapi* /schemas/*
+	# Proxy API, auth-gated media, streaming MCP (with or without trailing slash), and OpenAPI docs
+	@backend path /api/* /media/* /mcp /mcp/* /docs /docs/* /openapi /openapi* /schemas/*
 	handle @backend {
 		reverse_proxy {$API_UPSTREAM:server:8080} {
 			flush_interval -1
 		}
 	}
 
-	# Serve Vue 3 SPA with optimal caching
+	# Serve Vue 3 SPA with compression and optimal caching
 	handle {
+		encode zstd gzip
 		root * /srv
 
 		@assets path /assets/*

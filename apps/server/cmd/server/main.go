@@ -107,6 +107,7 @@ func main() {
 		AI:        aiSvc,
 	})
 	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/mcp/", mcpHandler)
 
 	// Auth-gated media serving: prevents unauthenticated access and cross-tenant enumeration.
 	mux.Handle("GET /media/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +141,7 @@ func main() {
 			http.NotFound(w, r)
 			return
 		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		http.ServeFile(w, r, abs)
 	}))
@@ -150,8 +152,9 @@ func main() {
 	}
 
 	authLimiter := auth.NewIPRateLimiter(20, 10)
-	rateLimitedMux := withAuthRateLimit(authLimiter, mux)
-	handler := withCORS(cfg.PublicBaseURL, auth.Middleware(queries)(rateLimitedMux))
+	// Rate-limit auth endpoints BEFORE hitting DB in auth.Middleware; enforce CSRF Origin on cookie writes.
+	csrfGuardedMux := withSessionCSRFGuard(cfg.PublicBaseURL, mux)
+	handler := withCORS(cfg.PublicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux)))
 
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -199,6 +202,35 @@ func withAuthRateLimit(limiter *auth.IPRateLimiter, next http.Handler) http.Hand
 				w.WriteHeader(http.StatusTooManyRequests)
 				_, _ = w.Write([]byte(`{"detail":"too many authentication attempts, try again shortly"}`))
 				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func withSessionCSRFGuard(allowedOrigin string, next http.Handler) http.Handler {
+	normalized := strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
+	isHTTPSProd := strings.HasPrefix(strings.ToLower(normalized), "https://")
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if auth.SourceFromContext(r.Context()) == auth.SourceSession {
+				origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+				secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+				if origin != "" {
+					isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
+					if origin != normalized && !isLocalDev {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte(`{"detail":"cross-origin cookie write blocked"}`))
+						return
+					}
+				} else if secFetch == "cross-site" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"detail":"cross-site cookie write blocked"}`))
+					return
+				}
 			}
 		}
 		next.ServeHTTP(w, r)

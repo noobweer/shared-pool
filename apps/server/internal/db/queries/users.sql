@@ -34,6 +34,15 @@ INSERT INTO invites (code, created_by, expires_at)
 VALUES ($1, $2, $3)
 RETURNING *;
 
+-- name: CheckInviteValid :one
+SELECT code FROM invites
+WHERE code = $1 AND used_by IS NULL AND expires_at > NOW();
+
+-- name: LockValidInvite :one
+SELECT code FROM invites
+WHERE code = $1 AND used_by IS NULL AND expires_at > NOW()
+FOR UPDATE;
+
 -- name: ClaimInvite :one
 UPDATE invites
 SET used_by = $2, used_at = NOW()

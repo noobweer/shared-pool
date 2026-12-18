@@ -102,8 +102,8 @@ type CanvasSectionMove struct {
 
 type BatchCanvasInput struct {
 	Body struct {
-		Items    []CanvasItemMove    `json:"items,omitempty"`
-		Sections []CanvasSectionMove `json:"sections,omitempty"`
+		Items    []CanvasItemMove    `json:"items,omitempty" maxItems:"200"`
+		Sections []CanvasSectionMove `json:"sections,omitempty" maxItems:"100"`
 	}
 }
 
@@ -138,7 +138,7 @@ type ApplyTriageMove struct {
 
 type ApplyTriageInput struct {
 	Body struct {
-		Moves []ApplyTriageMove `json:"moves"`
+		Moves []ApplyTriageMove `json:"moves" maxItems:"100"`
 	}
 }
 
@@ -176,6 +176,8 @@ type ApplyAutoOrganizeOutput struct {
 }
 
 func (s *Server) registerCanvasAndAI(api huma.API) {
+	aiLimiter := auth.NewIPRateLimiter(15, 6)
+
 	// List sections in a space
 	huma.Register(api, huma.Operation{
 		OperationID: "list-sections",
@@ -410,6 +412,9 @@ func (s *Server) registerCanvasAndAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
+		if !aiLimiter.AllowKey("enrich:" + u.ID.String()) {
+			return nil, huma.Error429TooManyRequests("too many AI requests, try again shortly")
+		}
 		if _, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: input.ID, UserID: u.ID}); err != nil {
 			return nil, huma.Error404NotFound("item not found")
 		}
@@ -431,6 +436,12 @@ func (s *Server) registerCanvasAndAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
+		if s.AI == nil {
+			return nil, huma.Error503ServiceUnavailable("AI service unavailable")
+		}
+		if !aiLimiter.AllowKey("triage:" + u.ID.String()) {
+			return nil, huma.Error429TooManyRequests("too many AI requests, try again shortly")
+		}
 		inbox, err := s.Queries.GetInboxSpace(ctx, u.ID)
 		if err != nil {
 			return nil, huma.Error404NotFound("inbox space not found")
@@ -439,7 +450,7 @@ func (s *Server) registerCanvasAndAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list inbox items", err)
 		}
-		spaces, err := s.Queries.ListSpacesForUser(ctx, u.ID)
+		spaces, err := s.Queries.ListWritableSpacesForUser(ctx, u.ID)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list spaces", err)
 		}
@@ -508,8 +519,14 @@ func (s *Server) registerCanvasAndAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if _, err := s.Queries.GetSpaceForUser(ctx, db.GetSpaceForUserParams{ID: input.SpaceID, UserID: u.ID}); err != nil {
-			return nil, huma.Error404NotFound("space not found")
+		if s.AI == nil {
+			return nil, huma.Error503ServiceUnavailable("AI service unavailable")
+		}
+		if !aiLimiter.AllowKey("organize:" + u.ID.String()) {
+			return nil, huma.Error429TooManyRequests("too many AI requests, try again shortly")
+		}
+		if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: input.SpaceID, UserID: u.ID}); err != nil {
+			return nil, huma.Error404NotFound("space not found or read-only")
 		}
 		allItems, err := s.Queries.ListItemsBySpaceRaw(ctx, input.SpaceID)
 		if err != nil {
@@ -562,8 +579,24 @@ func (s *Server) registerCanvasAndAI(api huma.API) {
 		sectionByTitle := map[string]uuid.UUID{}
 
 		for _, ps := range input.Body.Plan.Sections {
+			secW := ps.Width
+			if secW < 240 {
+				secW = 640
+			}
+			secH := ps.Height
+			if secH < 180 {
+				secH = 420
+			}
+			secTitle := strings.TrimSpace(ps.Title)
+			if secTitle == "" {
+				secTitle = "Section"
+			}
+			secColor := strings.TrimSpace(ps.Color)
+			if secColor == "" {
+				secColor = "neutral"
+			}
 			if ps.ExistingID != nil && *ps.ExistingID != uuid.Nil {
-				x, y, w, h := ps.X, ps.Y, ps.Width, ps.Height
+				x, y, w, h := ps.X, ps.Y, secW, secH
 				if updated, err := q.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
 					ID:      *ps.ExistingID,
 					SpaceID: input.SpaceID,
@@ -579,12 +612,12 @@ func (s *Server) registerCanvasAndAI(api huma.API) {
 			created, err := q.CreateSection(ctx, db.CreateSectionParams{
 				ShortID: "sec_" + shortid.New(6),
 				SpaceID: input.SpaceID,
-				Title:   ps.Title,
+				Title:   secTitle,
 				X:       ps.X,
 				Y:       ps.Y,
-				Width:   ps.Width,
-				Height:  ps.Height,
-				Color:   ps.Color,
+				Width:   secW,
+				Height:  secH,
+				Color:   secColor,
 				ZIndex:  0,
 			})
 			if err == nil {

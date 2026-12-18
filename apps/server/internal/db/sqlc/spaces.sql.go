@@ -294,6 +294,67 @@ func (q *Queries) ListSpacesForUser(ctx context.Context, userID uuid.UUID) ([]Li
 	return items, nil
 }
 
+const listWritableSpacesForUser = `-- name: ListWritableSpacesForUser :many
+SELECT
+    s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at,
+    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
+    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+WHERE s.owner_id = $1 OR sm.role = 'editor'
+ORDER BY s.is_inbox DESC, s.sort_order ASC, s.created_at ASC
+`
+
+type ListWritableSpacesForUserRow struct {
+	ID            uuid.UUID `json:"id"`
+	ShortID       string    `json:"short_id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	Name          string    `json:"name"`
+	Icon          string    `json:"icon"`
+	IsInbox       bool      `json:"is_inbox"`
+	Visibility    string    `json:"visibility"`
+	PublicSlug    *string   `json:"public_slug"`
+	SortOrder     int32     `json:"sort_order"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ItemCount     int32     `json:"item_count"`
+	UnplacedCount int32     `json:"unplaced_count"`
+}
+
+func (q *Queries) ListWritableSpacesForUser(ctx context.Context, userID uuid.UUID) ([]ListWritableSpacesForUserRow, error) {
+	rows, err := q.db.Query(ctx, listWritableSpacesForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWritableSpacesForUserRow{}
+	for rows.Next() {
+		var i ListWritableSpacesForUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ShortID,
+			&i.OwnerID,
+			&i.Name,
+			&i.Icon,
+			&i.IsInbox,
+			&i.Visibility,
+			&i.PublicSlug,
+			&i.SortOrder,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ItemCount,
+			&i.UnplacedCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateSpace = `-- name: UpdateSpace :one
 UPDATE spaces
 SET

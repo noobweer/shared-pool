@@ -13,6 +13,16 @@ LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 WHERE s.owner_id = $1 OR sm.user_id = $1
 ORDER BY s.is_inbox DESC, s.sort_order ASC, s.created_at ASC;
 
+-- name: ListWritableSpacesForUser :many
+SELECT
+    s.*,
+    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
+    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+WHERE s.owner_id = $1 OR sm.role = 'editor'
+ORDER BY s.is_inbox DESC, s.sort_order ASC, s.created_at ASC;
+
 -- name: GetSpaceForUser :one
 SELECT
     s.*,
