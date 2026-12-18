@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { User } from '@shared-pool/api-client'
 import { computed, ref } from 'vue'
+import BrandLogo from '@/components/ui/BrandLogo.vue'
 import { api } from '@/lib/api'
-import SolarWaterdropsBoldDuotone from '~icons/solar/waterdrops-bold-duotone'
 
 const props = defineProps<{
   initialized: boolean
@@ -87,9 +87,9 @@ async function submit() {
     <div class="sp-surface sp-squircle w-full max-w-[360px] rounded-2xl p-6">
       <div class="mb-6 flex items-center gap-2.5">
         <div
-          class="flex size-8 items-center justify-center rounded-lg bg-[var(--bg-active-pill)] text-[var(--fg-inverse)]"
+          class="flex size-9 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[#0ea5e9] dark:text-[#38bdf8]"
         >
-          <SolarWaterdropsBoldDuotone class="size-4" />
+          <BrandLogo class="size-6" />
         </div>
         <div>
           <h1 class="text-[15px] font-semibold tracking-tight text-balance">

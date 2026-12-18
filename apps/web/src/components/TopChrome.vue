@@ -2,6 +2,7 @@
 import type { Space } from '@shared-pool/api-client'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { computed, ref } from 'vue'
+import BrandLogo from '@/components/ui/BrandLogo.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useTheme } from '@/composables/useTheme'
@@ -13,7 +14,6 @@ import SolarMagniferLinear from '~icons/solar/magnifer-linear'
 import SolarMoonLinear from '~icons/solar/moon-linear'
 import SolarSettingsLinear from '~icons/solar/settings-linear'
 import SolarSun2Linear from '~icons/solar/sun-2-linear'
-import SolarWaterdropsBoldDuotone from '~icons/solar/waterdrops-bold-duotone'
 import SolarGridLinear from '~icons/solar/widget-4-linear'
 
 const props = defineProps<{
@@ -53,10 +53,10 @@ function switchView(mode: 'list' | 'canvas') {
       class="sp-pill pointer-events-auto flex h-11 min-w-0 shrink items-center gap-1 justify-self-start rounded-full px-1.5"
     >
       <div
-        class="hidden size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--fg-primary)] sm:flex"
+        class="hidden size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[#0ea5e9] dark:text-[#38bdf8] sm:flex"
         aria-hidden="true"
       >
-        <SolarWaterdropsBoldDuotone class="size-4" />
+        <BrandLogo class="size-5" />
       </div>
 
       <PopoverRoot v-model:open="spacePopoverOpen">

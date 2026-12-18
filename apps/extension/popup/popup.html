@@ -11,18 +11,35 @@
     <main class="root">
       <header class="header">
         <div class="brand">
-          <span class="dot" aria-hidden="true"></span>
+          <span class="brand-badge" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none" class="brand-fish">
+              <path
+                fill="currentColor"
+                fill-rule="evenodd"
+                clip-rule="evenodd"
+                d="M29.2 16.5C29.2 11.6 25.4 8.8 20.4 8.8C18.6 8.8 17.5 7.4 15.6 7.8C13.9 8.2 13.2 9.7 12.0 10.6C10.8 11.5 9.8 12.6 9.1 13.8L5.3 10.7C3.8 9.5 2.1 10.9 3.0 12.6L5.1 16.3L3.0 20.0C2.1 21.7 3.8 23.1 5.3 21.9L9.1 18.8C10.1 20.8 12.2 22.6 15.4 23.4C16.4 24.8 18.5 25.4 19.8 24.2C20.4 23.7 20.7 23.5 21.6 23.4C26.2 22.9 29.2 20.4 29.2 16.5ZM20.7 13.2C20.1 13.2 19.6 13.7 19.6 14.3V16.5C19.6 17.1 20.1 17.6 20.7 17.6C21.3 17.6 21.8 17.1 21.8 16.5V14.3C21.8 13.7 21.3 13.2 20.7 13.2ZM24.7 13.2C24.1 13.2 23.6 13.7 23.6 14.3V16.5C23.6 17.1 24.1 17.6 24.7 17.6C25.3 17.6 25.8 17.1 25.8 16.5V14.3C25.8 13.7 25.3 13.2 24.7 13.2Z"
+              />
+            </svg>
+          </span>
           <span>Shared Pool</span>
         </div>
+
         <button
           id="toggle-settings"
           type="button"
-          class="icon-btn"
+          class="icon-btn pressable"
           aria-label="Connection settings"
           title="Connection settings"
           hidden
         >
-          ⚙
+          <svg id="icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 .92-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51.92H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <svg id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden>
+            <circle cx="12" cy="12" r="9.5" />
+            <path d="M14.5 9.5l-5 5M9.5 9.5l5 5" />
+          </svg>
         </button>
       </header>
 
@@ -42,7 +59,7 @@
             <label for="api-token">API Token</label>
             <input id="api-token" type="password" required placeholder="sp_live_..." />
           </div>
-          <button id="save-settings" type="submit" class="primary-btn">Connect</button>
+          <button id="save-settings" type="submit" class="primary-btn pressable">Connect</button>
           <p id="settings-msg" class="status" role="status"></p>
         </form>
       </section>
@@ -57,7 +74,12 @@
 
           <div class="field">
             <label for="space-select">Space</label>
-            <select id="space-select"></select>
+            <div class="select-wrap">
+              <select id="space-select"></select>
+              <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </div>
           </div>
 
           <div class="field">
@@ -70,10 +92,11 @@
             <textarea id="note-input" rows="2" placeholder="Why save this?"></textarea>
           </div>
 
-          <button id="save-btn" type="submit" class="primary-btn">Save tab</button>
+          <button id="save-btn" type="submit" class="primary-btn pressable">Save tab</button>
+
           <div id="result-box" class="result" hidden>
-            <span id="result-text"></span>
-            <button id="copy-ref" type="button" class="chip-btn" hidden>Copy tag</button>
+            <span id="result-text" class="result-text"></span>
+            <button id="copy-ref" type="button" class="chip-btn pressable" hidden>Copy tag</button>
           </div>
         </form>
       </section>

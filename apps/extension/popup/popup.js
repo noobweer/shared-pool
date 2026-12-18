@@ -3,6 +3,8 @@ const captureView = document.getElementById('capture-view')
 const settingsForm = document.getElementById('settings-form')
 const captureForm = document.getElementById('capture-form')
 const toggleSettingsBtn = document.getElementById('toggle-settings')
+const iconSettings = document.getElementById('icon-settings')
+const iconClose = document.getElementById('icon-close')
 
 const serverUrlInput = document.getElementById('server-url')
 const apiTokenInput = document.getElementById('api-token')
@@ -53,7 +55,8 @@ function showView(name) {
   toggleSettingsBtn.hidden = !isConfigured
   if (isConfigured) {
     const inSettings = name === 'settings'
-    toggleSettingsBtn.textContent = inSettings ? '✕' : '⚙'
+    iconSettings.hidden = inSettings
+    iconClose.hidden = !inSettings
     toggleSettingsBtn.title = inSettings ? 'Back to save' : 'Connection settings'
     toggleSettingsBtn.setAttribute('aria-label', toggleSettingsBtn.title)
   }
