@@ -1,0 +1,78 @@
+-- name: CountUsers :one
+SELECT COUNT(*) FROM users;
+
+-- name: CreateUser :one
+INSERT INTO users (email, password_hash, display_name, role)
+VALUES ($1, $2, $3, $4)
+RETURNING *;
+
+-- name: GetUserByEmail :one
+SELECT * FROM users WHERE LOWER(email) = LOWER($1);
+
+-- name: GetUserByID :one
+SELECT * FROM users WHERE id = $1;
+
+-- name: CreateSession :one
+INSERT INTO sessions (token_hash, user_id, expires_at)
+VALUES ($1, $2, $3)
+RETURNING *;
+
+-- name: GetUserBySessionHash :one
+SELECT u.*
+FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.token_hash = $1 AND s.expires_at > NOW();
+
+-- name: DeleteSession :exec
+DELETE FROM sessions WHERE token_hash = $1;
+
+-- name: CreateInvite :one
+INSERT INTO invites (code, created_by, expires_at)
+VALUES ($1, $2, $3)
+RETURNING *;
+
+-- name: GetValidInvite :one
+SELECT * FROM invites
+WHERE code = $1 AND used_by IS NULL AND expires_at > NOW();
+
+-- name: MarkInviteUsed :exec
+UPDATE invites
+SET used_by = $2, used_at = NOW()
+WHERE code = $1;
+
+-- name: ListInvitesByCreator :many
+SELECT * FROM invites
+WHERE created_by = $1
+ORDER BY created_at DESC
+LIMIT 20;
+
+-- name: CreateAPIToken :one
+INSERT INTO api_tokens (user_id, name, token_hash, prefix)
+VALUES ($1, $2, $3, $4)
+RETURNING *;
+
+-- name: ListAPITokens :many
+SELECT id, user_id, name, prefix, last_used_at, created_at
+FROM api_tokens
+WHERE user_id = $1
+ORDER BY created_at DESC;
+
+-- name: DeleteAPIToken :exec
+DELETE FROM api_tokens
+WHERE id = $1 AND user_id = $2;
+
+-- name: GetUserByAPITokenHash :one
+SELECT u.*
+FROM api_tokens t
+JOIN users u ON u.id = t.user_id
+WHERE t.token_hash = $1;
+
+-- name: TouchAPIToken :exec
+UPDATE api_tokens SET last_used_at = NOW() WHERE token_hash = $1;
+
+-- name: GetUserByTelegramID :one
+SELECT * FROM users WHERE telegram_user_id = $1;
+
+-- name: LinkTelegramUser :exec
+UPDATE users SET telegram_user_id = $2, updated_at = NOW() WHERE id = $1;
+
