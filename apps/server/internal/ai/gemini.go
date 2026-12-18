@@ -86,6 +86,9 @@ func (s *Service) getClient(ctx context.Context) (*genai.Client, error) {
 	c, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:  key,
 		Backend: genai.BackendGeminiAPI,
+		HTTPOptions: genai.HTTPOptions{
+			APIVersion: "v1beta",
+		},
 	})
 	if err != nil {
 		return nil, err
