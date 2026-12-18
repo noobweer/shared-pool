@@ -1,0 +1,287 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/onest';
+@import '@fontsource-variable/jetbrains-mono';
+
+@theme {
+  --font-sans: 'Onest Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name='color-scheme'][content='dark']) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name='color-scheme'][content='light']) {
+    color-scheme: light;
+  }
+
+  /* Quiet tonal surface hierarchy (minimal borders, strong tonal contrast) */
+  --bg-canvas: light-dark(#f8f8f9, #0e0e10);
+  --bg-surface: light-dark(#ffffff, #17171a);
+  --bg-elevated: light-dark(#ffffff, #1d1d21);
+  --bg-subtle: light-dark(rgba(0, 0, 0, 0.042), rgba(255, 255, 255, 0.06));
+  --bg-hover: light-dark(rgba(0, 0, 0, 0.072), rgba(255, 255, 255, 0.1));
+  --bg-active-pill: light-dark(#18181b, #f4f4f6);
+
+  --border-hair: light-dark(rgba(0, 0, 0, 0.075), rgba(255, 255, 255, 0.08));
+  --border-strong: light-dark(rgba(0, 0, 0, 0.15), rgba(255, 255, 255, 0.16));
+
+  --fg-primary: light-dark(#141416, #f4f4f6);
+  --fg-secondary: light-dark(#52525b, #a8a8b3);
+  --fg-muted: light-dark(#71717a, #7d7d87);
+  --fg-inverse: light-dark(#ffffff, #101012);
+
+  --focus-ring: light-dark(#0070cc, #58a6ff);
+  --accent-tint: light-dark(rgba(0, 112, 204, 0.09), rgba(88, 166, 255, 0.15));
+  --danger: light-dark(#dc2626, #f87171);
+  --danger-tint: light-dark(rgba(220, 38, 38, 0.1), rgba(248, 113, 113, 0.16));
+
+  /* Soft elevation — borderless tonal cards, hairline only on floating overlays */
+  --shadow-card:
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.045), rgba(0, 0, 0, 0.32)),
+    0 4px 12px -4px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.28));
+  --shadow-pill:
+    0 0 0 1px var(--border-hair),
+    0 6px 20px -6px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.5)),
+    0 1px 2px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.3));
+  --shadow-overlay:
+    0 0 0 1px var(--border-hair),
+    0 24px 56px -12px light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.72));
+  --shadow-specular: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.12));
+
+  /* Emil Kowalski custom curves */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Fixed z-index scale */
+  --z-base: 0;
+  --z-chrome: 20;
+  --z-drawer: 30;
+  --z-modal: 40;
+  --z-popover: 50;
+  --z-toast: 60;
+}
+
+@layer base {
+  html {
+    height: 100%;
+    scrollbar-gutter: stable;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    height: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--fg-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 21px;
+    overscroll-behavior: none;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  a,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+
+  button,
+  [role='button'] {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  input[type='search']::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    input,
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
+}
+
+/* Tactile press feedback (emil-design-eng) */
+.pressable {
+  transition:
+    transform 160ms var(--ease-out),
+    background-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+.pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Surface primitives */
+.sp-card-surface {
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.sp-surface {
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-pill);
+}
+
+.sp-pill {
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-pill);
+}
+
+.sp-overlay {
+  background-color: var(--bg-elevated);
+  box-shadow: var(--shadow-overlay);
+}
+
+.sp-active-pill {
+  background-color: var(--bg-active-pill);
+  color: var(--fg-inverse);
+  box-shadow:
+    var(--shadow-specular),
+    0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+/* Borderless tonal input well (focus brings subtle ring) */
+.sp-field {
+  background-color: var(--bg-subtle);
+  color: var(--fg-primary);
+  transition: background-color 140ms ease;
+}
+
+.sp-field:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+
+.sp-field:focus,
+.sp-field:focus-visible {
+  background-color: var(--bg-subtle);
+}
+
+/* Progressive squircle enhancement */
+@supports (corner-shape: squircle) {
+  .sp-squircle {
+    corner-shape: squircle;
+  }
+}
+
+/* Card hover actions: keyboard focus + touch devices always reachable (modern-web-guidance) */
+.sp-card-actions {
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out);
+}
+
+.sp-card:hover .sp-card-actions,
+.sp-card:focus-within .sp-card-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .sp-card-actions {
+    opacity: 1;
+  }
+}
+
+/* Hover feedback gated strictly behind fine pointer capability (mobile-native) */
+@media (hover: hover) and (pointer: fine) {
+  .sp-card-surface {
+    transition:
+      box-shadow 180ms var(--ease-out),
+      transform 180ms var(--ease-out);
+  }
+  .sp-card:hover .sp-card-surface,
+  .sp-card.sp-card-surface:hover {
+    box-shadow:
+      0 2px 6px light-dark(rgba(0, 0, 0, 0.065), rgba(0, 0, 0, 0.45)),
+      0 10px 24px -8px light-dark(rgba(0, 0, 0, 0.09), rgba(0, 0, 0, 0.5));
+  }
+}
+
+/* Tooltip crisp origin-aware entrance */
+.sp-tooltip {
+  background-color: var(--bg-active-pill);
+  color: var(--fg-inverse);
+  transform-origin: var(--reka-tooltip-content-transform-origin, center);
+  transition:
+    transform 125ms var(--ease-out),
+    opacity 125ms var(--ease-out);
+}
+
+.sp-tooltip[data-state='delayed-open'] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.sp-tooltip[data-state='instant-open'] {
+  transition-duration: 0ms;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .sp-tooltip {
+    display: none !important;
+  }
+}
+
+/* Keycap micro badge (Pond style) */
+.sp-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  background-color: var(--bg-subtle);
+  color: var(--fg-secondary);
+}
+
+/* Crisp origin-aware popover/select entrance (waits for reka-ui isPositioned) */
+@keyframes sp-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.sp-pop-content {
+  transform-origin: var(--reka-popper-transform-origin, top left);
+  animation: sp-pop-in 140ms var(--ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pressable,
+  .sp-card-surface,
+  .sp-tooltip,
+  .sp-pop-content {
+    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transform: none !important;
+  }
+}

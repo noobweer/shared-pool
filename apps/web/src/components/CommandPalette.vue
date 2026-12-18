@@ -1,0 +1,207 @@
+<script setup lang="ts">
+import type { Item, Space } from '@shared-pool/api-client'
+import { useDebounceFn } from '@vueuse/core'
+import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { ref, watch } from 'vue'
+import KindIcon from '@/components/ui/KindIcon.vue'
+import { useCopyTag } from '@/composables/useCopyTag'
+import { useTheme } from '@/composables/useTheme'
+import { api } from '@/lib/api'
+import { useAppStore } from '@/stores/app'
+import SolarAddCircleLinear from '~icons/solar/add-circle-linear'
+import SolarCopyLinear from '~icons/solar/copy-linear'
+import SolarMagniferLinear from '~icons/solar/magnifer-linear'
+import SolarMoonLinear from '~icons/solar/moon-linear'
+
+const props = defineProps<{
+  open: boolean
+  spaces: Space[]
+}>()
+
+const emit = defineEmits<{
+  'update:open': [v: boolean]
+  selectItem: [item: Item]
+}>()
+
+const app = useAppStore()
+const { copyRef } = useCopyTag()
+const { toggleTheme } = useTheme()
+
+const query = ref('')
+const results = ref<Item[]>([])
+const loading = ref(false)
+
+const runSearch = useDebounceFn(async (q: string) => {
+  loading.value = true
+  try {
+    const { data } = await api.GET('/api/v1/items', {
+      params: { query: { q: q.trim() || undefined, limit: 12 } },
+    })
+    results.value = data?.items ?? []
+  } finally {
+    loading.value = false
+  }
+}, 140)
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (isOpen) {
+      query.value = ''
+      runSearch('')
+    }
+  },
+)
+
+watch(query, (q) => {
+  if (props.open) runSearch(q)
+})
+
+function pickItem(item: Item) {
+  emit('selectItem', item)
+  emit('update:open', false)
+}
+
+function pickSpace(id: string) {
+  app.selectSpace(id)
+  emit('update:open', false)
+}
+</script>
+
+<template>
+  <!-- Intentionally zero open/close animation (emil-design-eng: high-frequency keyboard action) -->
+  <DialogRoot :open="open" @update:open="emit('update:open', $event)">
+    <DialogPortal>
+      <DialogOverlay class="fixed inset-0 z-[var(--z-modal)] bg-black/35" />
+      <DialogContent
+        class="sp-overlay fixed top-[14%] left-1/2 z-[var(--z-modal)] w-[calc(100vw-24px)] max-w-[540px] -translate-x-1/2 overflow-hidden rounded-2xl focus:outline-none"
+      >
+        <DialogTitle class="sr-only">Command palette</DialogTitle>
+
+        <div class="flex items-center gap-2.5 border-b border-[var(--border-hair)] px-3.5 py-2.5">
+          <SolarMagniferLinear class="size-4 text-[var(--fg-muted)]" />
+          <input
+            v-model="query"
+            type="text"
+            autofocus
+            placeholder="Search saved references, tags, notes, or spaces…"
+            class="w-full bg-transparent text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+          />
+          <kbd class="sp-kbd">Esc</kbd>
+        </div>
+
+        <div class="max-h-[60dvh] overflow-y-auto p-1.5">
+          <!-- Matching items -->
+          <div v-if="results.length > 0" class="mb-2">
+            <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
+              {{ query.trim() ? 'Matches' : 'Recent saves' }}
+            </div>
+            <div
+              v-for="item in results"
+              :key="item.id"
+              class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 hover:bg-[var(--bg-hover)]"
+            >
+              <button
+                type="button"
+                class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg px-1.5 py-1 text-left"
+                @click="pickItem(item)"
+              >
+                <img
+                  v-if="item.thumb_url"
+                  :src="item.thumb_url"
+                  alt=""
+                  class="size-8 shrink-0 rounded-lg object-cover"
+                />
+                <div
+                  v-else
+                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--fg-muted)]"
+                >
+                  <KindIcon :name="item.kind" size="size-4" />
+                </div>
+                <div class="min-w-0">
+                  <div class="truncate text-[13.5px] font-medium text-[var(--fg-primary)]">
+                    {{ item.title || item.domain }}
+                  </div>
+                  <div class="truncate text-[12px] text-[var(--fg-muted)]">
+                    {{ item.space_name }} · {{ item.domain || item.kind }}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                :aria-label="`Copy ${item.ref_tag}`"
+                class="pressable flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-2 font-mono text-[11px] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+                @click="copyRef(item.ref_tag)"
+              >
+                <SolarCopyLinear aria-hidden="true" class="size-3.5" />
+                <span>{{ item.ref_tag }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-else-if="!loading && query.trim()"
+            class="px-3 py-6 text-center text-[12px] text-[var(--fg-muted)]"
+          >
+            No references match "{{ query }}"
+          </div>
+
+          <!-- Spaces -->
+          <div v-if="!query.trim()" class="border-t border-[var(--border-hair)] pt-1.5">
+            <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">Switch space</div>
+            <div class="grid grid-cols-2 gap-0.5">
+              <button
+                v-for="sp in spaces"
+                :key="sp.id"
+                type="button"
+                class="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                @click="pickSpace(sp.id)"
+              >
+                <span class="flex min-w-0 items-center gap-2">
+                  <KindIcon :name="sp.icon" size="size-3.5" />
+                  <span class="truncate">{{ sp.name }}</span>
+                </span>
+                <span class="font-mono text-[10.5px] opacity-60 tabular-nums">{{
+                  sp.item_count
+                }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Quick Actions -->
+          <div class="mt-1.5 border-t border-[var(--border-hair)] pt-1.5">
+            <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">Actions</div>
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              @click="
+                emit('update:open', false);
+                app.openQuickAdd()
+              "
+            >
+              <span class="flex items-center gap-2">
+                <SolarAddCircleLinear class="size-4" />
+                <span>Add new link or image</span>
+              </span>
+              <kbd class="sp-kbd">N</kbd>
+            </button>
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              @click="
+                toggleTheme();
+                emit('update:open', false)
+              "
+            >
+              <span class="flex items-center gap-2">
+                <SolarMoonLinear class="size-4" />
+                <span>Toggle dark / light theme</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>

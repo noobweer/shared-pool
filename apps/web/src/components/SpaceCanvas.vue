@@ -1,0 +1,923 @@
+<script setup lang="ts">
+import type { Item, Section } from '@shared-pool/api-client'
+import { useEventListener } from '@vueuse/core'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import IconButton from '@/components/ui/IconButton.vue'
+import KindIcon from '@/components/ui/KindIcon.vue'
+import { useCopyTag } from '@/composables/useCopyTag'
+import { api } from '@/lib/api'
+import SolarAddFolderLinear from '~icons/solar/add-folder-linear'
+import SolarArrowRightUpLinear from '~icons/solar/arrow-right-up-linear'
+import SolarCheckCircleBoldDuotone from '~icons/solar/check-circle-bold-duotone'
+import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
+import SolarCopyLinear from '~icons/solar/copy-linear'
+import SolarFullScreenSquareLinear from '~icons/solar/full-screen-square-linear'
+import SolarInboxInLinear from '~icons/solar/inbox-in-linear'
+import SolarMagniferLinear from '~icons/solar/magnifer-linear'
+import SolarMagniferZoomInLinear from '~icons/solar/magnifer-zoom-in-linear'
+import SolarMagniferZoomOutLinear from '~icons/solar/magnifer-zoom-out-linear'
+import SolarStarsMinimalisticLinear from '~icons/solar/stars-minimalistic-linear'
+import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
+
+const props = defineProps<{
+  spaceId: string
+  spaceName: string
+  items: Item[]
+  sections: Section[]
+  selectedItemId: string | null
+}>()
+
+const emit = defineEmits<{
+  openItem: [id: string]
+  refresh: []
+  openAutoOrganize: []
+}>()
+
+const { activeCopiedRef, copyRef } = useCopyTag()
+
+const viewportRef = ref<HTMLElement | null>(null)
+const camX = ref(0)
+const camY = ref(0)
+const zoom = ref(1)
+const spaceHeld = ref(false)
+const isPanning = ref(false)
+const canvasSearch = ref('')
+const highlightedId = ref<string | null>(null)
+const trayOpen = ref(true)
+const editingSectionId = ref<string | null>(null)
+const sectionTitleDraft = ref('')
+
+// Local mutable overlay positions during active drag (1:1 pointer tracking without API spam)
+const itemPosOverrides = reactive<
+  Record<string, { x: number; y: number; w: number; sectionId: string | null }>
+>({})
+const sectionPosOverrides = reactive<
+  Record<string, { x: number; y: number; width: number; height: number }>
+>({})
+
+const placedItems = computed(() => props.items.filter((i) => i.canvas_placed))
+const unplacedItems = computed(() => props.items.filter((i) => !i.canvas_placed))
+
+const searchTerm = computed(() => canvasSearch.value.trim().toLowerCase())
+
+function matchesSearch(it: Item): boolean {
+  if (!searchTerm.value) return true
+  const hay =
+    `${it.title} ${it.user_note} ${it.user_note_en} ${it.domain} ${(it.tags ?? []).join(' ')}`.toLowerCase()
+  return hay.includes(searchTerm.value)
+}
+
+const matchingPlaced = computed(() => placedItems.value.filter(matchesSearch))
+
+function getItemRect(it: Item) {
+  const ov = itemPosOverrides[it.id]
+  if (ov) return ov
+  return {
+    x: it.canvas_x,
+    y: it.canvas_y,
+    w: it.canvas_w || 280,
+    sectionId: it.section_id ?? null,
+  }
+}
+
+function getSectionRect(sec: Section) {
+  const ov = sectionPosOverrides[sec.id]
+  if (ov) return ov
+  return { x: sec.x, y: sec.y, width: sec.width, height: sec.height }
+}
+
+// Persist & restore camera per space
+function loadCamera(spaceId: string) {
+  try {
+    const raw = localStorage.getItem(`sp-cam:${spaceId}`)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { x: number; y: number; z: number }
+      if (Number.isFinite(parsed.x) && Number.isFinite(parsed.y) && Number.isFinite(parsed.z)) {
+        camX.value = parsed.x
+        camY.value = parsed.y
+        zoom.value = clampZoom(parsed.z)
+        return
+      }
+    }
+  } catch {
+    // ignore
+  }
+  camX.value = 60
+  camY.value = 96
+  zoom.value = 1
+}
+
+let camSaveTimer: ReturnType<typeof setTimeout> | null = null
+function scheduleSaveCamera() {
+  if (camSaveTimer) clearTimeout(camSaveTimer)
+  const sid = props.spaceId
+  camSaveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(
+        `sp-cam:${sid}`,
+        JSON.stringify({
+          x: Math.round(camX.value),
+          y: Math.round(camY.value),
+          z: Number(zoom.value.toFixed(3)),
+        }),
+      )
+    } catch {
+      // ignore
+    }
+  }, 250)
+}
+
+watch(
+  () => props.spaceId,
+  (sid) => {
+    Object.keys(itemPosOverrides).forEach((k) => delete itemPosOverrides[k])
+    Object.keys(sectionPosOverrides).forEach((k) => delete sectionPosOverrides[k])
+    loadCamera(sid)
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  if (camSaveTimer) clearTimeout(camSaveTimer)
+})
+
+function clampZoom(z: number) {
+  return Math.min(Math.max(z, 0.2), 2.5)
+}
+
+// Zoom keeping screen point (clientX, clientY) anchored to the same canvas coordinate
+function zoomAtScreenPoint(nextZoom: number, clientX: number, clientY: number) {
+  const el = viewportRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const sx = clientX - rect.left
+  const sy = clientY - rect.top
+  const clamped = clampZoom(nextZoom)
+  const ratio = clamped / zoom.value
+  camX.value = sx - (sx - camX.value) * ratio
+  camY.value = sy - (sy - camY.value) * ratio
+  zoom.value = clamped
+  scheduleSaveCamera()
+}
+
+function zoomByCenter(factor: number) {
+  const el = viewportRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  zoomAtScreenPoint(zoom.value * factor, rect.left + rect.width / 2, rect.top + rect.height / 2)
+}
+
+function fitAll() {
+  const el = viewportRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+
+  for (const sec of props.sections) {
+    const r = getSectionRect(sec)
+    minX = Math.min(minX, r.x)
+    minY = Math.min(minY, r.y - 36)
+    maxX = Math.max(maxX, r.x + r.width)
+    maxY = Math.max(maxY, r.y + r.height)
+  }
+  for (const it of placedItems.value) {
+    const r = getItemRect(it)
+    minX = Math.min(minX, r.x)
+    minY = Math.min(minY, r.y)
+    maxX = Math.max(maxX, r.x + r.w)
+    maxY = Math.max(maxY, r.y + 260)
+  }
+
+  if (!Number.isFinite(minX)) {
+    camX.value = 60
+    camY.value = 96
+    zoom.value = 1
+    scheduleSaveCamera()
+    return
+  }
+
+  const pad = 96
+  const contentW = Math.max(200, maxX - minX)
+  const contentH = Math.max(200, maxY - minY)
+  const nextZ = clampZoom(
+    Math.min((rect.width - pad * 2) / contentW, (rect.height - pad * 2) / contentH, 1.15),
+  )
+  zoom.value = nextZ
+  camX.value = (rect.width - contentW * nextZ) / 2 - minX * nextZ
+  camY.value = (rect.height - contentH * nextZ) / 2 - minY * nextZ
+  scheduleSaveCamera()
+}
+
+function focusItem(it: Item) {
+  const el = viewportRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const r = getItemRect(it)
+  const targetZ = Math.max(zoom.value, 0.95)
+  zoom.value = clampZoom(targetZ)
+  camX.value = rect.width / 2 - (r.x + r.w / 2) * zoom.value
+  camY.value = rect.height / 2 - (r.y + 120) * zoom.value
+  highlightedId.value = it.id
+  setTimeout(() => {
+    if (highlightedId.value === it.id) highlightedId.value = null
+  }, 1800)
+  scheduleSaveCamera()
+}
+
+function focusFirstSearchMatch() {
+  const first = matchingPlaced.value[0]
+  if (first) focusItem(first)
+}
+
+// Wheel: Ctrl/Meta + wheel or pinch zooms; plain wheel/trackpad pans
+function onWheel(e: WheelEvent) {
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault()
+    const factor = Math.exp(-e.deltaY * 0.004)
+    zoomAtScreenPoint(zoom.value * factor, e.clientX, e.clientY)
+  } else {
+    e.preventDefault()
+    camX.value -= e.deltaX
+    camY.value -= e.deltaY
+    scheduleSaveCamera()
+  }
+}
+
+// Panning from empty canvas background, Space+drag, or middle button
+let panStartX = 0
+let panStartY = 0
+let panOrigX = 0
+let panOrigY = 0
+
+function onViewportPointerDown(e: PointerEvent) {
+  const target = e.target as HTMLElement
+  const isBg = target === viewportRef.value || target.dataset.canvasBg === 'true'
+  if (e.button === 1 || (e.button === 0 && (spaceHeld.value || isBg))) {
+    e.preventDefault()
+    isPanning.value = true
+    panStartX = e.clientX
+    panStartY = e.clientY
+    panOrigX = camX.value
+    panOrigY = camY.value
+    viewportRef.value?.setPointerCapture(e.pointerId)
+  }
+}
+
+function onViewportPointerMove(e: PointerEvent) {
+  if (!isPanning.value) return
+  camX.value = panOrigX + (e.clientX - panStartX)
+  camY.value = panOrigY + (e.clientY - panStartY)
+}
+
+function onViewportPointerUp(e: PointerEvent) {
+  if (!isPanning.value) return
+  isPanning.value = false
+  try {
+    viewportRef.value?.releasePointerCapture(e.pointerId)
+  } catch {
+    // ignore
+  }
+  scheduleSaveCamera()
+}
+
+// Space-to-pan (never armed while editing text; cleared on blur)
+function isEditable(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+}
+
+useEventListener(window, 'keydown', (e: KeyboardEvent) => {
+  if (e.code === 'Space' && !isEditable(e.target)) {
+    spaceHeld.value = true
+  }
+})
+useEventListener(window, 'keyup', (e: KeyboardEvent) => {
+  if (e.code === 'Space') spaceHeld.value = false
+})
+useEventListener(window, 'blur', () => {
+  spaceHeld.value = false
+  isPanning.value = false
+})
+
+// --- Card dragging (1:1 pointer tracking + section auto-assignment) ---
+function findContainingSection(cx: number, cy: number): Section | null {
+  for (let i = props.sections.length - 1; i >= 0; i--) {
+    const sec = props.sections[i]
+    if (!sec) continue
+    const r = getSectionRect(sec)
+    if (cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height) {
+      return sec
+    }
+  }
+  return null
+}
+
+function onCardPointerDown(e: PointerEvent, it: Item) {
+  if (e.button !== 0 || spaceHeld.value) return
+  if ((e.target as HTMLElement).closest('button, a')) return
+
+  const startX = e.clientX
+  const startY = e.clientY
+  const orig = getItemRect(it)
+  let moved = false
+  const targetEl = e.currentTarget as HTMLElement
+  targetEl.setPointerCapture(e.pointerId)
+
+  const onMove = (ev: PointerEvent) => {
+    const dx = ev.clientX - startX
+    const dy = ev.clientY - startY
+    if (!moved && Math.hypot(dx, dy) < 5) return
+    moved = true
+    itemPosOverrides[it.id] = {
+      x: Math.round(orig.x + dx / zoom.value),
+      y: Math.round(orig.y + dy / zoom.value),
+      w: orig.w,
+      sectionId: orig.sectionId,
+    }
+  }
+
+  const onUp = async (ev: PointerEvent) => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    try {
+      targetEl.releasePointerCapture(ev.pointerId)
+    } catch {
+      // ignore
+    }
+
+    if (!moved) {
+      emit('openItem', it.id)
+      return
+    }
+
+    const finalRect = itemPosOverrides[it.id]
+    if (!finalRect) return
+    const sec = findContainingSection(finalRect.x + finalRect.w / 2, finalRect.y + 80)
+    finalRect.sectionId = sec?.id ?? null
+
+    await api.POST('/api/v1/canvas/batch', {
+      body: {
+        items: [
+          {
+            id: it.id,
+            section_id: finalRect.sectionId ?? undefined,
+            canvas_placed: true,
+            canvas_x: finalRect.x,
+            canvas_y: finalRect.y,
+            canvas_w: finalRect.w,
+          },
+        ],
+      },
+    })
+    emit('refresh')
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
+
+// --- Section drag (moves section + all contained cards together!) ---
+function onSectionDragStart(e: PointerEvent, sec: Section) {
+  if (e.button !== 0 || spaceHeld.value) return
+  if ((e.target as HTMLElement).closest('button, input')) return
+
+  const startX = e.clientX
+  const startY = e.clientY
+  const origSec = getSectionRect(sec)
+  const childItems = placedItems.value.filter((it) => {
+    const r = getItemRect(it)
+    if (r.sectionId === sec.id) return true
+    const cx = r.x + r.w / 2
+    const cy = r.y + 60
+    return (
+      cx >= origSec.x &&
+      cx <= origSec.x + origSec.width &&
+      cy >= origSec.y &&
+      cy <= origSec.y + origSec.height
+    )
+  })
+  const origChildren = childItems.map((it) => ({ id: it.id, rect: { ...getItemRect(it) } }))
+
+  let moved = false
+  const onMove = (ev: PointerEvent) => {
+    const dx = (ev.clientX - startX) / zoom.value
+    const dy = (ev.clientY - startY) / zoom.value
+    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return
+    moved = true
+    sectionPosOverrides[sec.id] = {
+      x: Math.round(origSec.x + dx),
+      y: Math.round(origSec.y + dy),
+      width: origSec.width,
+      height: origSec.height,
+    }
+    for (const c of origChildren) {
+      itemPosOverrides[c.id] = {
+        x: Math.round(c.rect.x + dx),
+        y: Math.round(c.rect.y + dy),
+        w: c.rect.w,
+        sectionId: sec.id,
+      }
+    }
+  }
+
+  const onUp = async () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    if (!moved) return
+    const finalSec = sectionPosOverrides[sec.id]
+    if (!finalSec) return
+
+    await api.POST('/api/v1/canvas/batch', {
+      body: {
+        sections: [
+          {
+            id: sec.id,
+            x: finalSec.x,
+            y: finalSec.y,
+            width: finalSec.width,
+            height: finalSec.height,
+          },
+        ],
+        items: origChildren.map((c) => {
+          const r = itemPosOverrides[c.id] ?? c.rect
+          return {
+            id: c.id,
+            section_id: sec.id,
+            canvas_placed: true,
+            canvas_x: r.x,
+            canvas_y: r.y,
+            canvas_w: r.w,
+          }
+        }),
+      },
+    })
+    emit('refresh')
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
+
+// --- Section resize handle ---
+function onSectionResizeStart(e: PointerEvent, sec: Section) {
+  e.stopPropagation()
+  const startX = e.clientX
+  const startY = e.clientY
+  const orig = getSectionRect(sec)
+
+  const onMove = (ev: PointerEvent) => {
+    const dx = (ev.clientX - startX) / zoom.value
+    const dy = (ev.clientY - startY) / zoom.value
+    sectionPosOverrides[sec.id] = {
+      x: orig.x,
+      y: orig.y,
+      width: Math.max(280, Math.round(orig.width + dx)),
+      height: Math.max(200, Math.round(orig.height + dy)),
+    }
+  }
+
+  const onUp = async () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    const finalSec = sectionPosOverrides[sec.id]
+    if (!finalSec) return
+    await api.PATCH('/api/v1/sections/{id}', {
+      params: { path: { id: sec.id } },
+      body: { width: finalSec.width, height: finalSec.height },
+    })
+    emit('refresh')
+  }
+
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
+
+// --- Section CRUD ---
+async function createSectionAtCenter() {
+  const el = viewportRef.value
+  const cx = el ? (el.clientWidth / 2 - camX.value) / zoom.value - 300 : 100
+  const cy = el ? (el.clientHeight / 2 - camY.value) / zoom.value - 200 : 120
+  const { data, error } = await api.POST('/api/v1/spaces/{space_id}/sections', {
+    params: { path: { space_id: props.spaceId } },
+    body: {
+      title: `Section ${props.sections.length + 1}`,
+      x: Math.round(cx),
+      y: Math.round(cy),
+      width: 640,
+      height: 420,
+      color: 'neutral',
+    },
+  })
+  if (error || !data) {
+    toast.error('Failed to create section')
+    return
+  }
+  emit('refresh')
+  editingSectionId.value = data.section.id
+  sectionTitleDraft.value = data.section.title
+}
+
+function startRenameSection(sec: Section) {
+  editingSectionId.value = sec.id
+  sectionTitleDraft.value = sec.title
+}
+
+async function commitRenameSection(sec: Section) {
+  const next = sectionTitleDraft.value.trim()
+  editingSectionId.value = null
+  if (!next || next === sec.title) return
+  await api.PATCH('/api/v1/sections/{id}', {
+    params: { path: { id: sec.id } },
+    body: { title: next },
+  })
+  emit('refresh')
+}
+
+async function deleteSection(sec: Section) {
+  await api.DELETE('/api/v1/sections/{id}', { params: { path: { id: sec.id } } })
+  emit('refresh')
+  toast.success(`Removed section "${sec.title}"`)
+}
+
+// Place single unplaced item into current viewport center
+async function placeUnplacedItem(it: Item, idxOffset = 0) {
+  const el = viewportRef.value
+  const cx = el ? (el.clientWidth / 2 - camX.value) / zoom.value - 140 : 120
+  const cy = el ? (el.clientHeight / 2 - camY.value) / zoom.value - 120 : 140
+  const x = Math.round(cx + (idxOffset % 3) * 300)
+  const y = Math.round(cy + Math.floor(idxOffset / 3) * 260)
+  await api.POST('/api/v1/canvas/batch', {
+    body: {
+      items: [{ id: it.id, canvas_placed: true, canvas_x: x, canvas_y: y, canvas_w: 280 }],
+    },
+  })
+  emit('refresh')
+}
+
+async function placeAllUnplaced() {
+  if (unplacedItems.value.length === 0) return
+  const el = viewportRef.value
+  const baseX = el ? (el.clientWidth / 2 - camX.value) / zoom.value - 420 : 80
+  const baseY = el ? (el.clientHeight / 2 - camY.value) / zoom.value - 200 : 120
+  const moves = unplacedItems.value.map((it, idx) => ({
+    id: it.id,
+    canvas_placed: true,
+    canvas_x: Math.round(baseX + (idx % 3) * 304),
+    canvas_y: Math.round(baseY + Math.floor(idx / 3) * 280),
+    canvas_w: 280,
+  }))
+  await api.POST('/api/v1/canvas/batch', { body: { items: moves } })
+  emit('refresh')
+  toast.success(`Placed ${moves.length} item(s) on canvas`)
+}
+
+const sectionColorClasses: Record<string, string> = {
+  neutral: 'bg-[var(--bg-subtle)]',
+  blue: 'bg-sky-500/[0.06]',
+  emerald: 'bg-emerald-500/[0.06]',
+  amber: 'bg-amber-500/[0.07]',
+  violet: 'bg-violet-500/[0.06]',
+}
+
+function openExternal(url?: string) {
+  if (url) window.open(url, '_blank', 'noopener,noreferrer')
+}
+</script>
+
+<template>
+  <div
+    ref="viewportRef"
+    data-canvas-bg="true"
+    class="relative h-dvh w-full overflow-hidden overscroll-x-none select-none"
+    :class="isPanning ? 'cursor-grabbing' : spaceHeld ? 'cursor-grab' : 'cursor-default'"
+    :style="{
+      '--inv-zoom': String(1 / zoom),
+      backgroundImage: `radial-gradient(circle, var(--border-strong) 1px, transparent 1px)`,
+      backgroundSize: `${24 * zoom}px ${24 * zoom}px`,
+      backgroundPosition: `${camX}px ${camY}px`,
+    }"
+    @wheel="onWheel"
+    @pointerdown="onViewportPointerDown"
+    @pointermove="onViewportPointerMove"
+    @pointerup="onViewportPointerUp"
+  >
+    <!-- Transformed Infinite World Layer -->
+    <div
+      data-canvas-bg="true"
+      class="absolute top-0 left-0 origin-top-left will-change-transform"
+      :style="{ transform: `translate3d(${camX}px, ${camY}px, 0) scale(${zoom})` }"
+    >
+      <!-- Section Frames -->
+      <div
+        v-for="sec in sections"
+        :key="sec.id"
+        class="group/sec absolute rounded-2xl"
+        :class="sectionColorClasses[sec.color] ?? sectionColorClasses.neutral"
+        :style="{
+          left: `${getSectionRect(sec).x}px`,
+          top: `${getSectionRect(sec).y}px`,
+          width: `${getSectionRect(sec).width}px`,
+          height: `${getSectionRect(sec).height}px`,
+          boxShadow: `0 0 0 calc(1px * var(--inv-zoom, 1)) var(--border-strong)`,
+        }"
+      >
+        <!-- Section Header (drag handle + inline rename + copy sec tag) -->
+        <div
+          class="flex h-10 cursor-grab items-center justify-between gap-2 px-3 active:cursor-grabbing"
+          @pointerdown="onSectionDragStart($event, sec)"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <input
+              v-if="editingSectionId === sec.id"
+              v-model="sectionTitleDraft"
+              type="text"
+              autofocus
+              class="h-7 rounded-md bg-[var(--bg-surface)] px-2 text-[13px] font-semibold text-[var(--fg-primary)]"
+              @keydown.enter="commitRenameSection(sec)"
+              @blur="commitRenameSection(sec)"
+            />
+            <button
+              v-else
+              type="button"
+              class="cursor-text truncate text-[13px] font-semibold text-[var(--fg-primary)]"
+              title="Double-click to rename section"
+              @dblclick.stop="startRenameSection(sec)"
+            >
+              {{ sec.title }}
+            </button>
+          </div>
+
+          <div
+            class="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/sec:opacity-100 focus-within:opacity-100"
+          >
+            <IconButton
+              :label="activeCopiedRef === sec.ref_tag ? 'Copied' : `Copy ${sec.ref_tag}`"
+              size="sm"
+              @click="copyRef(sec.ref_tag)"
+            >
+              <SolarCheckCircleBoldDuotone
+                v-if="activeCopiedRef === sec.ref_tag"
+                aria-hidden="true"
+                class="size-4 text-[var(--focus-ring)]"
+              />
+              <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
+            </IconButton>
+
+            <IconButton label="Delete section" size="sm" danger @click="deleteSection(sec)">
+              <SolarTrashBinMinimalisticLinear aria-hidden="true" class="size-4" />
+            </IconButton>
+          </div>
+        </div>
+
+        <!-- Bottom-right resize grip -->
+        <div
+          role="presentation"
+          class="absolute right-0 bottom-0 size-5 cursor-nwse-resize rounded-br-2xl opacity-0 transition-opacity group-hover/sec:opacity-100"
+          @pointerdown="onSectionResizeStart($event, sec)"
+        >
+          <div
+            class="absolute right-1.5 bottom-1.5 size-2 rounded-br border-r-2 border-b-2 border-[var(--fg-muted)]"
+          />
+        </div>
+      </div>
+
+      <!-- Placed Canvas Cards -->
+      <article
+        v-for="it in placedItems"
+        :key="it.id"
+        class="sp-card sp-card-surface sp-squircle group absolute overflow-hidden rounded-2xl transition-opacity duration-150"
+        :class="[
+          (selectedItemId === it.id || highlightedId === it.id) &&
+            'ring-2 ring-[var(--focus-ring)]',
+          searchTerm && !matchesSearch(it) && 'opacity-20',
+        ]"
+        :style="{
+          left: `${getItemRect(it).x}px`,
+          top: `${getItemRect(it).y}px`,
+          width: `${getItemRect(it).w}px`,
+        }"
+        @pointerdown="onCardPointerDown($event, it)"
+      >
+        <div
+          v-if="it.thumb_url || it.media_url"
+          class="w-full overflow-hidden bg-[var(--bg-subtle)]"
+        >
+          <img
+            :src="it.thumb_url || it.media_url"
+            :alt="it.title || 'Saved preview'"
+            draggable="false"
+            class="block h-auto max-h-[380px] w-full object-cover object-top"
+          />
+        </div>
+        <div
+          v-else
+          class="flex h-24 w-full items-center justify-center bg-[var(--bg-subtle)] text-[var(--fg-muted)]"
+        >
+          <KindIcon :name="it.kind" size="size-6 opacity-55" />
+        </div>
+
+        <div class="space-y-1 p-3">
+          <h3 class="line-clamp-2 text-[13.5px] font-medium leading-snug text-[var(--fg-primary)]">
+            {{ it.title || it.domain }}
+          </h3>
+          <div class="flex items-center gap-1.5 text-[11.5px] text-[var(--fg-muted)]">
+            <KindIcon :name="it.kind" size="size-3.5 shrink-0" />
+            <span class="truncate">{{ it.domain || it.kind }}</span>
+          </div>
+        </div>
+
+        <div
+          class="sp-card-actions absolute top-2 right-2 z-10 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/92 p-1 backdrop-blur-md shadow-[var(--shadow-pill)]"
+        >
+          <IconButton
+            :label="activeCopiedRef === it.ref_tag ? 'Copied' : `Copy ${it.ref_tag}`"
+            size="sm"
+            class="rounded-lg"
+            @click="copyRef(it.ref_tag)"
+          >
+            <SolarCheckCircleBoldDuotone
+              v-if="activeCopiedRef === it.ref_tag"
+              aria-hidden="true"
+              class="size-4 text-[var(--focus-ring)]"
+            />
+            <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
+          </IconButton>
+          <IconButton
+            v-if="it.url"
+            label="Open link"
+            size="sm"
+            class="rounded-lg"
+            @click="openExternal(it.url)"
+          >
+            <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
+          </IconButton>
+        </div>
+      </article>
+    </div>
+
+    <!-- Empty Canvas Hint -->
+    <div
+      v-if="placedItems.length === 0 && sections.length === 0"
+      class="pointer-events-none fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center"
+    >
+      <p class="text-[14px] font-medium text-[var(--fg-secondary)]">
+        {{ spaceName }} canvas is clear
+      </p>
+      <p class="mt-1 text-[12.5px] text-[var(--fg-muted)]">
+        Place items from the Unplaced tray, create a Section, or run AI Auto-organize.
+      </p>
+    </div>
+
+    <!-- Floating Bottom-Left Zoom Pill (Freym style) -->
+    <div
+      class="sp-pill fixed bottom-4 left-4 z-[var(--z-chrome)] flex h-10 items-center gap-0.5 rounded-full px-1.5 sm:left-6"
+    >
+      <IconButton label="Zoom out" size="sm" class="rounded-full" @click="zoomByCenter(0.8)">
+        <SolarMagniferZoomOutLinear aria-hidden="true" class="size-4" />
+      </IconButton>
+      <span
+        class="min-w-[44px] text-center font-mono text-[12px] text-[var(--fg-secondary)] tabular-nums"
+      >
+        {{ Math.round(zoom * 100) }}%
+      </span>
+      <IconButton label="Zoom in" size="sm" class="rounded-full" @click="zoomByCenter(1.25)">
+        <SolarMagniferZoomInLinear aria-hidden="true" class="size-4" />
+      </IconButton>
+      <IconButton label="Fit all" size="sm" class="rounded-full" @click="fitAll">
+        <SolarFullScreenSquareLinear aria-hidden="true" class="size-4" />
+      </IconButton>
+    </div>
+
+    <!-- Floating Bottom-Center Canvas Action & Search Dock -->
+    <div
+      class="sp-pill fixed bottom-4 left-1/2 z-[var(--z-chrome)] flex h-11 -translate-x-1/2 items-center gap-1.5 rounded-full px-2"
+    >
+      <IconButton
+        label="New section frame"
+        size="sm"
+        class="rounded-full"
+        @click="createSectionAtCenter"
+      >
+        <SolarAddFolderLinear aria-hidden="true" class="size-[18px]" />
+      </IconButton>
+
+      <div class="relative w-40 sm:w-52">
+        <label for="canvas-search-input" class="sr-only">Find on canvas</label>
+        <SolarMagniferLinear
+          aria-hidden="true"
+          class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--fg-muted)]"
+        />
+        <input
+          id="canvas-search-input"
+          v-model="canvasSearch"
+          type="search"
+          placeholder="Find on canvas…"
+          class="sp-field h-8 w-full rounded-full pr-7 pl-8 text-[12.5px] placeholder:text-[var(--fg-muted)]"
+          @keydown.enter="focusFirstSearchMatch"
+        />
+        <button
+          v-if="canvasSearch"
+          type="button"
+          aria-label="Clear canvas search"
+          class="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-[var(--fg-muted)] hover:text-[var(--fg-primary)]"
+          @click="canvasSearch = ''"
+        >
+          <SolarCloseCircleLinear aria-hidden="true" class="size-3.5" />
+        </button>
+      </div>
+
+      <IconButton
+        label="AI Auto-organize canvas"
+        size="sm"
+        class="rounded-full"
+        @click="emit('openAutoOrganize')"
+      >
+        <SolarStarsMinimalisticLinear aria-hidden="true" class="size-[18px]" />
+      </IconButton>
+    </div>
+
+    <!-- Collapsible Floating Unplaced Tray (right side) -->
+    <aside
+      v-if="unplacedItems.length > 0"
+      aria-label="Unplaced references"
+      class="fixed top-20 right-4 z-[var(--z-chrome)] sm:right-6"
+    >
+      <div v-if="!trayOpen" class="sp-pill rounded-full p-1">
+        <button
+          type="button"
+          class="pressable flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[12.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
+          @click="trayOpen = true"
+        >
+          <SolarInboxInLinear aria-hidden="true" class="size-4" />
+          <span>Unplaced</span>
+          <span class="font-mono text-[11.5px] text-[var(--fg-muted)] tabular-nums">
+            {{ unplacedItems.length }}
+          </span>
+        </button>
+      </div>
+
+      <div
+        v-else
+        class="sp-overlay flex max-h-[calc(100dvh-160px)] w-72 flex-col overflow-hidden rounded-2xl"
+      >
+        <div
+          class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-3.5 py-2.5"
+        >
+          <div class="flex items-center gap-2 text-[13px] font-medium">
+            <SolarInboxInLinear aria-hidden="true" class="size-4 text-[var(--fg-secondary)]" />
+            <span>Unplaced</span>
+            <span class="font-mono text-[11.5px] text-[var(--fg-muted)] tabular-nums">
+              {{ unplacedItems.length }}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1">
+            <button
+              type="button"
+              class="pressable h-7 cursor-pointer rounded-lg bg-[var(--bg-subtle)] px-2 text-[11.5px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              @click="placeAllUnplaced"
+            >
+              Place all
+            </button>
+            <IconButton label="Collapse tray" size="sm" @click="trayOpen = false">
+              <SolarCloseCircleLinear aria-hidden="true" class="size-4" />
+            </IconButton>
+          </div>
+        </div>
+
+        <div class="flex-1 space-y-1.5 overflow-y-auto overscroll-contain p-2">
+          <button
+            v-for="(it, idx) in unplacedItems"
+            :key="it.id"
+            type="button"
+            class="pressable flex w-full cursor-pointer items-center gap-2.5 rounded-xl bg-[var(--bg-subtle)] p-2 text-left hover:bg-[var(--bg-hover)]"
+            @click="placeUnplacedItem(it, idx)"
+          >
+            <img
+              v-if="it.thumb_url"
+              :src="it.thumb_url"
+              alt=""
+              class="size-10 shrink-0 rounded-lg object-cover"
+            />
+            <div
+              v-else
+              class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-surface)] text-[var(--fg-muted)]"
+            >
+              <KindIcon :name="it.kind" size="size-4" />
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="truncate text-[12.5px] font-medium text-[var(--fg-primary)]">
+                {{ it.title || it.domain }}
+              </div>
+              <div class="truncate text-[11px] text-[var(--fg-muted)]">Click to place on board</div>
+            </div>
+          </button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</template>

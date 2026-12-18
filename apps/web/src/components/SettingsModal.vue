@@ -1,0 +1,362 @@
+<script setup lang="ts">
+import type { APIToken, Invite, User } from '@shared-pool/api-client'
+import { useClipboard, useMediaQuery } from '@vueuse/core'
+import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { computed, ref, watch } from 'vue'
+import { toast } from 'vue-sonner'
+import IconButton from '@/components/ui/IconButton.vue'
+import { useTheme, type ThemePreference } from '@/composables/useTheme'
+import { api } from '@/lib/api'
+import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
+import SolarCopyLinear from '~icons/solar/copy-linear'
+import SolarKeyLinear from '~icons/solar/key-linear'
+import SolarLogout2Linear from '~icons/solar/logout-2-linear'
+import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
+
+const props = defineProps<{
+  open: boolean
+  user: User
+}>()
+
+const emit = defineEmits<{
+  'update:open': [v: boolean]
+  logout: []
+}>()
+
+const { preference, setTheme } = useTheme()
+const { copy } = useClipboard({ legacy: true })
+const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
+
+function onCloseAutoFocus(e: Event) {
+  if (!canHover.value) e.preventDefault()
+}
+
+const tokens = ref<APIToken[]>([])
+const invites = ref<Invite[]>([])
+const aiStatus = ref<{ configured: boolean; model: string; pending_count: number } | null>(null)
+const newTokenName = ref('')
+const revealedToken = ref('')
+const loading = ref(false)
+
+async function loadData() {
+  const [tokRes, invRes, aiRes] = await Promise.all([
+    api.GET('/api/v1/auth/tokens'),
+    props.user.role === 'owner' ? api.GET('/api/v1/auth/invites') : Promise.resolve({ data: null }),
+    api.GET('/api/v1/ai/status'),
+  ])
+  tokens.value = tokRes.data?.tokens ?? []
+  invites.value = invRes.data?.invites ?? []
+  aiStatus.value = aiRes.data ?? null
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (isOpen) {
+      revealedToken.value = ''
+      loadData()
+    }
+  },
+)
+
+async function createToken() {
+  if (!newTokenName.value.trim()) return
+  loading.value = true
+  try {
+    const { data, error } = await api.POST('/api/v1/auth/tokens', {
+      body: { name: newTokenName.value.trim() },
+    })
+    if (error || !data) {
+      toast.error('Failed to create token')
+      return
+    }
+    revealedToken.value = data.raw_token
+    newTokenName.value = ''
+    tokens.value.unshift(data.token)
+    await copy(data.raw_token)
+    toast.success('API token created & copied')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function revokeToken(id: string) {
+  await api.DELETE('/api/v1/auth/tokens/{id}', { params: { path: { id } } })
+  tokens.value = tokens.value.filter((t) => t.id !== id)
+  toast.success('Token revoked')
+}
+
+async function createInvite() {
+  const { data, error } = await api.POST('/api/v1/auth/invites')
+  if (error || !data) {
+    toast.error('Failed to create invite')
+    return
+  }
+  invites.value.unshift(data.invite)
+  await copy(data.invite.code)
+  toast.success(`Invite copied: ${data.invite.code}`)
+}
+
+async function handleLogout() {
+  await api.POST('/api/v1/auth/logout')
+  emit('update:open', false)
+  emit('logout')
+}
+
+const mcpEndpoint = computed(() => `${window.location.origin.replace(':5173', ':8080')}/mcp`)
+
+const mcpSetupPrompt = computed(() => {
+  const tok = revealedToken.value || '<YOUR_API_TOKEN>'
+  return [
+    'Connect the "shared-pool" MCP server using Streamable HTTP transport:',
+    `- URL: ${mcpEndpoint.value}`,
+    `- Header: Authorization: Bearer ${tok}`,
+    'Add it to your MCP configuration and verify by calling list_spaces.',
+  ].join('\n')
+})
+
+const themeOptions: { id: ThemePreference; label: string }[] = [
+  { id: 'system', label: 'System' },
+  { id: 'light', label: 'Light' },
+  { id: 'dark', label: 'Dark' },
+]
+</script>
+
+<template>
+  <DialogRoot :open="open" @update:open="emit('update:open', $event)">
+    <DialogPortal>
+      <DialogOverlay class="fixed inset-0 z-[var(--z-modal)] bg-black/35 backdrop-blur-[1px]" />
+      <DialogContent
+        tabindex="-1"
+        class="sp-overlay fixed top-1/2 left-1/2 z-[var(--z-modal)] max-h-[85dvh] w-[calc(100vw-24px)] max-w-[460px] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl p-5 focus:outline-none"
+        @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
+        @close-auto-focus="onCloseAutoFocus"
+      >
+        <div class="mb-4 flex items-center justify-between">
+          <DialogTitle class="text-[15px] font-semibold">Settings</DialogTitle>
+          <IconButton label="Close" shortcut="Esc" size="sm" @click="emit('update:open', false)">
+            <SolarCloseCircleLinear class="size-4" />
+          </IconButton>
+        </div>
+
+        <div class="space-y-5">
+          <!-- Appearance (3-state in settings per Modern Web Guidance) -->
+          <section>
+            <h3
+              class="mb-2 text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]"
+            >
+              Appearance
+            </h3>
+            <div class="grid grid-cols-3 gap-1 rounded-xl bg-[var(--bg-subtle)] p-1">
+              <button
+                v-for="opt in themeOptions"
+                :key="opt.id"
+                type="button"
+                class="pressable h-7 cursor-pointer rounded-lg text-[12px] font-medium"
+                :class="
+                  preference === opt.id
+                    ? 'sp-active-pill'
+                    : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]'
+                "
+                @click="setTheme(opt.id)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </section>
+
+          <!-- AI Enrichment Status -->
+          <section v-if="aiStatus">
+            <h3
+              class="mb-2 text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]"
+            >
+              Gemini AI Pipeline
+            </h3>
+            <div
+              class="flex items-center justify-between rounded-xl bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12.5px]"
+            >
+              <div>
+                <div class="font-medium text-[var(--fg-primary)]">
+                  {{ aiStatus.configured ? 'Connected' : 'API key not set (.env)' }}
+                </div>
+                <div class="font-mono text-[11px] text-[var(--fg-muted)]">
+                  {{ aiStatus.model || 'gemini-2.5-flash-lite' }}
+                </div>
+              </div>
+              <span
+                class="rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--fg-secondary)] tabular-nums"
+              >
+                {{ aiStatus.pending_count }} queued
+              </span>
+            </div>
+          </section>
+
+          <!-- API Tokens (MCP / Extension / Bot) -->
+          <section>
+            <h3
+              class="mb-2 flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]"
+            >
+              <SolarKeyLinear class="size-3.5" />
+              <span>API Tokens (MCP & Extensions)</span>
+            </h3>
+
+            <form class="flex gap-2" @submit.prevent="createToken">
+              <label for="settings-token-name" class="sr-only">API token name</label>
+              <input
+                id="settings-token-name"
+                v-model="newTokenName"
+                type="text"
+                placeholder="e.g. Antigravity MCP"
+                class="sp-field h-9 flex-1 rounded-xl px-3 text-[13px] placeholder:text-[var(--fg-muted)]"
+              />
+              <button
+                type="submit"
+                :disabled="loading"
+                class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium"
+              >
+                Create
+              </button>
+            </form>
+
+            <div
+              v-if="revealedToken"
+              class="mt-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--accent-tint)] px-2.5 py-2"
+            >
+              <code class="truncate font-mono text-[11px]">{{ revealedToken }}</code>
+              <IconButton
+                label="Copy token"
+                size="sm"
+                @click="
+                  copy(revealedToken);
+                  toast.success('Copied')
+                "
+              >
+                <SolarCopyLinear class="size-3.5" />
+              </IconButton>
+            </div>
+
+            <div v-if="tokens.length > 0" class="mt-2 space-y-1">
+              <div
+                v-for="tok in tokens"
+                :key="tok.id"
+                class="flex items-center justify-between rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px]"
+              >
+                <div>
+                  <span class="font-medium">{{ tok.name }}</span>
+                  <span class="ml-2 font-mono text-[11px] text-[var(--fg-muted)]">
+                    {{ tok.prefix }}…
+                  </span>
+                </div>
+                <IconButton label="Revoke token" size="sm" danger @click="revokeToken(tok.id)">
+                  <SolarTrashBinMinimalisticLinear class="size-3.5" />
+                </IconButton>
+              </div>
+            </div>
+
+            <!-- Universal MCP endpoint & agent setup prompt -->
+            <div class="mt-3 space-y-2 rounded-xl bg-[var(--bg-subtle)] p-3">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-[11.5px] font-medium text-[var(--fg-secondary)]">
+                    MCP Endpoint (Streamable HTTP)
+                  </div>
+                  <code class="block truncate font-mono text-[11.5px] text-[var(--fg-primary)]">
+                    {{ mcpEndpoint }}
+                  </code>
+                </div>
+                <IconButton
+                  label="Copy endpoint URL"
+                  size="sm"
+                  @click="
+                    copy(mcpEndpoint);
+                    toast.success('Endpoint URL copied')
+                  "
+                >
+                  <SolarCopyLinear aria-hidden="true" class="size-4" />
+                </IconButton>
+              </div>
+
+              <div
+                class="flex items-center justify-between gap-2 border-t border-[var(--border-hair)] pt-2"
+              >
+                <span class="text-[12px] text-[var(--fg-secondary)]">
+                  Paste setup prompt into any AI agent
+                </span>
+                <button
+                  type="button"
+                  class="pressable flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--fg-primary)] shadow-[var(--shadow-card)] hover:bg-[var(--bg-hover)]"
+                  @click="
+                    copy(mcpSetupPrompt);
+                    toast.success('Agent setup prompt copied')
+                  "
+                >
+                  <SolarCopyLinear aria-hidden="true" class="size-3.5" />
+                  <span>Copy prompt</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Friend Invites (Owner only) -->
+          <section v-if="user.role === 'owner'">
+            <div class="mb-2 flex items-center justify-between">
+              <h3 class="text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]">
+                Friend Invites
+              </h3>
+              <button
+                type="button"
+                class="pressable cursor-pointer rounded-md bg-[var(--bg-subtle)] px-2 py-1 text-[11.5px] font-medium hover:bg-[var(--bg-hover)]"
+                @click="createInvite"
+              >
+                Generate code
+              </button>
+            </div>
+            <div v-if="invites.length > 0" class="space-y-1">
+              <div
+                v-for="inv in invites.slice(0, 5)"
+                :key="inv.code"
+                class="flex items-center justify-between rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px]"
+              >
+                <code class="font-mono text-[11.5px]">{{ inv.code }}</code>
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] text-[var(--fg-muted)]">
+                    {{ inv.used_at ? 'Used' : 'Active' }}
+                  </span>
+                  <IconButton
+                    v-if="!inv.used_at"
+                    label="Copy invite code"
+                    size="sm"
+                    @click="
+                      copy(inv.code);
+                      toast.success('Invite copied')
+                    "
+                  >
+                    <SolarCopyLinear class="size-3.5" />
+                  </IconButton>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Account -->
+          <section
+            class="flex items-center justify-between border-t border-[var(--border-hair)] pt-4"
+          >
+            <div class="text-[12px]">
+              <div class="font-medium">{{ user.display_name }}</div>
+              <div class="text-[var(--fg-muted)]">{{ user.email }}</div>
+            </div>
+            <button
+              type="button"
+              class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-3 text-[12px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)]"
+              @click="handleLogout"
+            >
+              <SolarLogout2Linear class="size-3.5" />
+              <span>Sign out</span>
+            </button>
+          </section>
+        </div>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>

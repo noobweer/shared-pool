@@ -1,0 +1,243 @@
+<script setup lang="ts">
+import type { Space } from '@shared-pool/api-client'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
+import { computed, ref } from 'vue'
+import IconButton from '@/components/ui/IconButton.vue'
+import KindIcon from '@/components/ui/KindIcon.vue'
+import { useTheme } from '@/composables/useTheme'
+import { useAppStore } from '@/stores/app'
+import SolarAddCircleLinear from '~icons/solar/add-circle-linear'
+import SolarAltArrowDownLinear from '~icons/solar/alt-arrow-down-linear'
+import SolarListLinear from '~icons/solar/list-linear'
+import SolarMagniferLinear from '~icons/solar/magnifer-linear'
+import SolarMoonLinear from '~icons/solar/moon-linear'
+import SolarSettingsLinear from '~icons/solar/settings-linear'
+import SolarSun2Linear from '~icons/solar/sun-2-linear'
+import SolarWaterdropsBoldDuotone from '~icons/solar/waterdrops-bold-duotone'
+import SolarGridLinear from '~icons/solar/widget-4-linear'
+
+const props = defineProps<{
+  spaces: Space[]
+  totalItems: number
+}>()
+
+const app = useAppStore()
+const { resolvedTheme, toggleTheme } = useTheme()
+const spacePopoverOpen = ref(false)
+
+const currentSpace = computed(() => {
+  if (app.activeSpaceId === 'all') return null
+  return props.spaces.find((s) => s.id === app.activeSpaceId) ?? null
+})
+
+function pickSpace(id: string) {
+  app.selectSpace(id)
+  spacePopoverOpen.value = false
+}
+
+function switchView(mode: 'list' | 'canvas') {
+  if (mode === 'canvas' && app.activeSpaceId === 'all') {
+    const firstDesign = props.spaces.find((s) => !s.is_inbox) ?? props.spaces[0]
+    if (firstDesign) app.selectSpace(firstDesign.id)
+  }
+  app.setViewMode(mode)
+}
+</script>
+
+<template>
+  <header
+    class="pointer-events-none fixed inset-x-0 top-0 z-[var(--z-chrome)] flex items-center justify-between gap-2 px-4 pt-[max(14px,env(safe-area-inset-top))] sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr]"
+  >
+    <!-- Left floating pill: Brand + Space switcher -->
+    <div
+      class="sp-pill pointer-events-auto flex h-11 items-center gap-1 justify-self-start rounded-full px-1.5"
+    >
+      <div
+        class="flex size-8 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--fg-primary)]"
+        aria-hidden="true"
+      >
+        <SolarWaterdropsBoldDuotone class="size-4" />
+      </div>
+
+      <PopoverRoot v-model:open="spacePopoverOpen">
+        <PopoverTrigger as-child>
+          <button
+            type="button"
+            aria-label="Switch space"
+            class="flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 text-[13.5px] font-medium text-[var(--fg-primary)] transition-colors duration-140 hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)]"
+          >
+            <KindIcon :name="currentSpace?.icon ?? 'all'" :active="true" size="size-4" />
+            <span class="max-w-[140px] truncate sm:max-w-[200px]">
+              {{ currentSpace ? currentSpace.name : 'All Pool' }}
+            </span>
+            <span class="font-mono text-[12px] text-[var(--fg-muted)] tabular-nums">
+              {{ currentSpace ? currentSpace.item_count : totalItems }}
+            </span>
+            <SolarAltArrowDownLinear aria-hidden="true" class="size-3.5 text-[var(--fg-muted)]" />
+          </button>
+        </PopoverTrigger>
+
+        <PopoverPortal>
+          <PopoverContent
+            align="start"
+            :side-offset="8"
+            class="sp-overlay sp-pop-content z-[var(--z-popover)] w-64 rounded-2xl p-1.5"
+          >
+            <nav aria-label="Spaces">
+              <div class="px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--fg-muted)]">
+                Spaces
+              </div>
+              <ul role="list" class="space-y-0.5">
+                <li>
+                  <button
+                    type="button"
+                    class="pressable flex h-9 w-full cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
+                    :class="
+                      app.activeSpaceId === 'all'
+                        ? 'bg-[var(--bg-subtle)] font-medium text-[var(--fg-primary)]'
+                        : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]'
+                    "
+                    @click="pickSpace('all')"
+                  >
+                    <span class="flex items-center gap-2.5">
+                      <KindIcon name="all" :active="app.activeSpaceId === 'all'" size="size-4" />
+                      <span>All Pool</span>
+                    </span>
+                    <span class="font-mono text-[12px] text-[var(--fg-muted)] tabular-nums">
+                      {{ totalItems }}
+                    </span>
+                  </button>
+                </li>
+
+                <li v-for="sp in spaces" :key="sp.id">
+                  <button
+                    type="button"
+                    class="pressable flex h-9 w-full cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
+                    :class="
+                      app.activeSpaceId === sp.id
+                        ? 'bg-[var(--bg-subtle)] font-medium text-[var(--fg-primary)]'
+                        : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]'
+                    "
+                    @click="pickSpace(sp.id)"
+                  >
+                    <span class="flex min-w-0 items-center gap-2.5">
+                      <KindIcon
+                        :name="sp.icon"
+                        :active="app.activeSpaceId === sp.id"
+                        size="size-4"
+                      />
+                      <span class="truncate">{{ sp.name }}</span>
+                    </span>
+                    <span class="font-mono text-[12px] text-[var(--fg-muted)] tabular-nums">
+                      {{ sp.item_count }}
+                    </span>
+                  </button>
+                </li>
+              </ul>
+
+              <div class="mt-1.5 pt-1.5 border-t border-[var(--border-hair)]">
+                <button
+                  type="button"
+                  class="pressable flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-[13px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                  @click="
+                    spacePopoverOpen = false;
+                    app.createSpaceOpen = true
+                  "
+                >
+                  <SolarAddCircleLinear aria-hidden="true" class="size-4" />
+                  <span>New space</span>
+                </button>
+              </div>
+            </nav>
+          </PopoverContent>
+        </PopoverPortal>
+      </PopoverRoot>
+    </div>
+
+    <!-- Center floating pill: View switcher + Quick Search -->
+    <div
+      class="sp-pill pointer-events-auto hidden h-11 items-center gap-1.5 justify-self-center rounded-full p-1 md:flex"
+    >
+      <div class="flex items-center gap-0.5 rounded-full bg-[var(--bg-subtle)] p-0.5">
+        <button
+          type="button"
+          :aria-pressed="app.viewMode === 'list'"
+          class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium"
+          :class="
+            app.viewMode === 'list'
+              ? 'sp-active-pill'
+              : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]'
+          "
+          @click="switchView('list')"
+        >
+          <SolarListLinear aria-hidden="true" class="size-4" />
+          <span>Library</span>
+        </button>
+        <button
+          type="button"
+          :aria-pressed="app.viewMode === 'canvas'"
+          class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium"
+          :class="
+            app.viewMode === 'canvas'
+              ? 'sp-active-pill'
+              : 'text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]'
+          "
+          @click="switchView('canvas')"
+        >
+          <SolarGridLinear aria-hidden="true" class="size-4" />
+          <span>Canvas</span>
+        </button>
+      </div>
+
+      <button
+        type="button"
+        class="pressable flex h-9 cursor-pointer items-center gap-2.5 rounded-full px-3.5 text-[13px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+        @click="app.commandOpen = true"
+      >
+        <SolarMagniferLinear aria-hidden="true" class="size-4" />
+        <span>Search</span>
+        <kbd class="sp-kbd">⌘K</kbd>
+      </button>
+    </div>
+
+    <!-- Right floating pill: Quiet icon-only controls -->
+    <div
+      class="sp-pill pointer-events-auto flex h-11 items-center gap-0.5 justify-self-end rounded-full px-1.5"
+    >
+      <IconButton
+        label="Search"
+        shortcut="⌘K"
+        class="rounded-full md:hidden"
+        @click="app.commandOpen = true"
+      >
+        <SolarMagniferLinear aria-hidden="true" class="size-[18px]" />
+      </IconButton>
+
+      <IconButton
+        label="Add link or image"
+        shortcut="N"
+        class="rounded-full"
+        @click="app.openQuickAdd()"
+      >
+        <SolarAddCircleLinear aria-hidden="true" class="size-[19px]" />
+      </IconButton>
+
+      <IconButton
+        :label="resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+        class="rounded-full"
+        @click="toggleTheme()"
+      >
+        <SolarSun2Linear v-if="resolvedTheme === 'dark'" aria-hidden="true" class="size-[19px]" />
+        <SolarMoonLinear v-else aria-hidden="true" class="size-[19px]" />
+      </IconButton>
+
+      <IconButton
+        label="Settings & API tokens"
+        class="rounded-full"
+        @click="app.settingsOpen = true"
+      >
+        <SolarSettingsLinear aria-hidden="true" class="size-[19px]" />
+      </IconButton>
+    </div>
+  </header>
+</template>
