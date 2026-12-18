@@ -12,6 +12,7 @@ import SolarAltArrowDownLinear from '~icons/solar/alt-arrow-down-linear'
 import SolarListLinear from '~icons/solar/list-linear'
 import SolarMagniferLinear from '~icons/solar/magnifer-linear'
 import SolarMoonLinear from '~icons/solar/moon-linear'
+import SolarPenLinear from '~icons/solar/pen-linear'
 import SolarSettingsLinear from '~icons/solar/settings-linear'
 import SolarSun2Linear from '~icons/solar/sun-2-linear'
 import SolarGridLinear from '~icons/solar/widget-4-linear'
@@ -114,10 +115,10 @@ function switchView(mode: 'list' | 'canvas') {
                   </button>
                 </li>
 
-                <li v-for="sp in spaces" :key="sp.id">
+                <li v-for="sp in spaces" :key="sp.id" class="group/sp flex items-center gap-0.5">
                   <button
                     type="button"
-                    class="pressable flex h-9 w-full cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
+                    class="pressable flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-between rounded-xl px-2.5 text-[13.5px]"
                     :class="
                       app.activeSpaceId === sp.id
                         ? 'bg-[var(--bg-subtle)] font-medium text-[var(--fg-primary)]'
@@ -129,13 +130,26 @@ function switchView(mode: 'list' | 'canvas') {
                       <KindIcon
                         :name="sp.icon"
                         :active="app.activeSpaceId === sp.id"
-                        size="size-4"
+                        size="size-4 shrink-0"
                       />
                       <span class="truncate">{{ sp.name }}</span>
                     </span>
                     <span class="font-mono text-[12px] text-[var(--fg-muted)] tabular-nums">
                       {{ sp.item_count }}
                     </span>
+                  </button>
+
+                  <button
+                    v-if="!sp.is_inbox"
+                    type="button"
+                    :aria-label="`Edit or delete ${sp.name}`"
+                    class="sp-sec-actions pressable flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--fg-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] group-hover/sp:opacity-100 focus-visible:opacity-100"
+                    @click="
+                      spacePopoverOpen = false;
+                      app.editingSpaceId = sp.id
+                    "
+                  >
+                    <SolarPenLinear aria-hidden="true" class="size-3.5" />
                   </button>
                 </li>
               </ul>

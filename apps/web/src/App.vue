@@ -10,6 +10,7 @@ import AuthView from '@/components/AuthView.vue'
 import AutoOrganizeModal from '@/components/AutoOrganizeModal.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import CreateSpaceModal from '@/components/CreateSpaceModal.vue'
+import EditSpaceModal from '@/components/EditSpaceModal.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import ItemCard from '@/components/ItemCard.vue'
@@ -151,6 +152,7 @@ const tags = computed(() => tagsQuery.data.value ?? [])
 const sections = computed(() => sectionsQuery.data.value ?? [])
 
 const activeSpace = computed(() => spaces.value.find((s) => s.id === app.activeSpaceId) ?? null)
+const editingSpace = computed(() => spaces.value.find((s) => s.id === app.editingSpaceId) ?? null)
 
 const totalItems = computed(() => spaces.value.reduce((acc, s) => acc + s.item_count, 0))
 
@@ -205,6 +207,13 @@ function onAuthenticated(user: User) {
 function onSpaceCreated(space: Space) {
   invalidateLibrary()
   app.selectSpace(space.id)
+}
+
+function onSpaceDeleted(id: string) {
+  if (app.activeSpaceId === id) {
+    app.selectSpace('all')
+  }
+  invalidateLibrary()
 }
 
 function isEditableTarget(el: EventTarget | null): boolean {
@@ -497,6 +506,13 @@ async function handleDrop(e: DragEvent) {
       <SettingsModal v-model:open="app.settingsOpen" :user="currentUser" @logout="handleLogout" />
 
       <CreateSpaceModal v-model:open="app.createSpaceOpen" @created="onSpaceCreated" />
+
+      <EditSpaceModal
+        :space="editingSpace"
+        @close="app.editingSpaceId = null"
+        @updated="invalidateLibrary()"
+        @deleted="onSpaceDeleted"
+      />
 
       <AiTriageModal
         v-model:open="app.triageOpen"

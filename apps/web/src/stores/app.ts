@@ -20,6 +20,7 @@ export const useAppStore = defineStore('app', () => {
   const commandOpen = ref(false)
   const settingsOpen = ref(false)
   const createSpaceOpen = ref(false)
+  const editingSpaceId = ref<string | null>(null)
   const triageOpen = ref(false)
   const autoOrganizeOpen = ref(false)
 
@@ -31,6 +32,7 @@ export const useAppStore = defineStore('app', () => {
       commandOpen.value ||
       settingsOpen.value ||
       createSpaceOpen.value ||
+      editingSpaceId.value !== null ||
       triageOpen.value ||
       autoOrganizeOpen.value,
   )
@@ -73,6 +75,7 @@ export const useAppStore = defineStore('app', () => {
     commandOpen.value = false
     settingsOpen.value = false
     createSpaceOpen.value = false
+    editingSpaceId.value = null
     triageOpen.value = false
     autoOrganizeOpen.value = false
   }
@@ -90,6 +93,7 @@ export const useAppStore = defineStore('app', () => {
     commandOpen,
     settingsOpen,
     createSpaceOpen,
+    editingSpaceId,
     triageOpen,
     autoOrganizeOpen,
     hasOpenOverlay,
