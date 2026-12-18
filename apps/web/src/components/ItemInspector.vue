@@ -170,11 +170,11 @@ async function triggerReEnrich() {
   <DialogRoot v-if="isDesktop" v-model:open="isOpen">
     <DialogPortal>
       <DialogOverlay
-        class="fixed inset-0 z-[var(--z-drawer)] bg-black/25 backdrop-blur-[1px] transition-opacity duration-200"
+        class="sp-backdrop fixed inset-0 z-[var(--z-drawer)] bg-black/25 backdrop-blur-[1px]"
       />
       <DialogContent
         tabindex="-1"
-        class="sp-overlay fixed inset-y-3 right-3 z-[var(--z-drawer)] flex w-[420px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl focus:outline-none"
+        class="sp-overlay sp-drawer-right fixed inset-y-3 right-3 z-[var(--z-drawer)] flex w-[420px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl focus:outline-none"
         @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
         @close-auto-focus="onCloseAutoFocus"
         @pointer-down-outside="preventWhenLightbox"
@@ -615,10 +615,10 @@ async function triggerReEnrich() {
   <AlertDialogRoot v-model:open="confirmDeleteOpen">
     <AlertDialogPortal>
       <AlertDialogOverlay
-        class="fixed inset-0 z-[var(--z-modal)] bg-black/45 backdrop-blur-[1px]"
+        class="sp-backdrop fixed inset-0 z-[var(--z-modal)] bg-black/45 backdrop-blur-[1px]"
       />
       <AlertDialogContent
-        class="sp-overlay fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
       >
         <AlertDialogTitle class="text-[16px] font-semibold text-balance">
           Delete this reference?

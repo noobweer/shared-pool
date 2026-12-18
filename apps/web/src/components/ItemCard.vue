@@ -106,20 +106,10 @@ function openExternal() {
       </div>
     </button>
 
-    <!-- Sibling floating icon-only controls: Open source primary, Copy ref secondary -->
+    <!-- Sibling floating icon-only controls: Copy left, Open source primary on right -->
     <div
       class="sp-card-actions absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/92 p-1 backdrop-blur-md shadow-[var(--shadow-pill)]"
     >
-      <IconButton
-        v-if="item.url"
-        label="Open link in new tab"
-        size="sm"
-        class="sp-active-pill rounded-lg"
-        @click="openExternal"
-      >
-        <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
-      </IconButton>
-
       <IconButton
         :label="isCopied ? 'Copied' : `Copy ${item.ref_tag}`"
         size="sm"
@@ -132,6 +122,16 @@ function openExternal() {
           class="size-4 text-[var(--focus-ring)]"
         />
         <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
+      </IconButton>
+
+      <IconButton
+        v-if="item.url"
+        label="Open link in new tab"
+        size="sm"
+        class="sp-active-pill rounded-lg"
+        @click="openExternal"
+      >
+        <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
       </IconButton>
     </div>
   </article>

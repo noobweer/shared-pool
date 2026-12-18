@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import type { TagCount } from '@shared-pool/api-client'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { computed, nextTick, onMounted, ref, watch, type Ref } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useAppStore, type ItemKindFilter } from '@/stores/app'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarMagniferLinear from '~icons/solar/magnifer-linear'
 
-defineProps<{
+const props = defineProps<{
   tags: TagCount[]
 }>()
 
@@ -20,14 +22,86 @@ const kinds: { id: ItemKindFilter; label: string }[] = [
   { id: 'youtube', label: 'YouTube' },
   { id: 'image', label: 'Images' },
 ]
+
+function useEdgeFadeMask(elRef: Ref<HTMLElement | null>) {
+  const canLeft = ref(false)
+  const canRight = ref(false)
+
+  function update() {
+    const el = elRef.value
+    if (!el) {
+      canLeft.value = false
+      canRight.value = false
+      return
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth
+    canLeft.value = el.scrollLeft > 4
+    canRight.value = maxScroll > 4 && el.scrollLeft < maxScroll - 4
+  }
+
+  useEventListener(elRef, 'scroll', update, { passive: true })
+  useResizeObserver(elRef, update)
+  onMounted(() => nextTick(update))
+
+  const maskStyle = computed(() => {
+    if (canLeft.value && canRight.value) {
+      const grad =
+        'linear-gradient(to right, transparent 0px, #000 28px, #000 calc(100% - 28px), transparent 100%)'
+      return { maskImage: grad, WebkitMaskImage: grad }
+    }
+    if (canRight.value) {
+      const grad = 'linear-gradient(to right, #000 0px, #000 calc(100% - 28px), transparent 100%)'
+      return { maskImage: grad, WebkitMaskImage: grad }
+    }
+    if (canLeft.value) {
+      const grad = 'linear-gradient(to right, transparent 0px, #000 28px, #000 100%)'
+      return { maskImage: grad, WebkitMaskImage: grad }
+    }
+    return {}
+  })
+
+  return { maskStyle, update }
+}
+
+const kindsScrollRef = ref<HTMLElement | null>(null)
+const tagsScrollRef = ref<HTMLElement | null>(null)
+
+const { maskStyle: kindsMaskStyle, update: updateKindsMask } = useEdgeFadeMask(kindsScrollRef)
+const { maskStyle: tagsMaskStyle, update: updateTagsMask } = useEdgeFadeMask(tagsScrollRef)
+
+watch(
+  () => props.tags.length,
+  () => nextTick(updateTagsMask),
+)
+
+onMounted(() => {
+  nextTick(() => {
+    updateKindsMask()
+    updateTagsMask()
+  })
+})
+
+function selectKind(id: ItemKindFilter, e: MouseEvent) {
+  app.activeKind = id
+  const btn = e.currentTarget as HTMLElement | null
+  btn?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+}
+
+function toggleTag(tag: string, e: MouseEvent) {
+  app.activeTag = app.activeTag === tag ? null : tag
+  const btn = e.currentTarget as HTMLElement | null
+  btn?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+}
 </script>
 
 <template>
   <nav aria-label="Library filters" class="flex w-full flex-col gap-3 px-4 pt-20 pb-4 sm:px-6">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <!-- Swipeable horizontal source filter pills -->
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <!-- Horizontally scrollable source filter pills with dynamic left/right edge fade -->
       <div
-        class="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scroll-snap-type:x_proximity] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        ref="kindsScrollRef"
+        :style="kindsMaskStyle"
+        class="flex min-w-0 w-full flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 [scroll-snap-type:x_proximity] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <button
           v-for="k in kinds"
@@ -40,7 +114,7 @@ const kinds: { id: ItemKindFilter; label: string }[] = [
               ? 'sp-active-pill'
               : 'bg-[var(--bg-subtle)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]'
           "
-          @click="app.activeKind = k.id"
+          @click="selectKind(k.id, $event)"
         >
           <KindIcon v-if="k.id !== 'all'" :name="k.id" size="size-4" />
           <span>{{ k.label }}</span>
@@ -48,7 +122,7 @@ const kinds: { id: ItemKindFilter; label: string }[] = [
       </div>
 
       <!-- Borderless tonal inline filter input -->
-      <div class="relative w-full sm:w-72">
+      <div class="relative w-full shrink-0 sm:w-64 lg:w-72">
         <label for="library-filter-input" class="sr-only">Filter references</label>
         <SolarMagniferLinear
           aria-hidden="true"
@@ -74,10 +148,12 @@ const kinds: { id: ItemKindFilter; label: string }[] = [
       </div>
     </div>
 
-    <!-- Tag filter chips (lives here in filter bar, NOT cluttering every card) -->
+    <!-- Scrollable tag filter chips with dynamic left/right fade -->
     <div
       v-if="tags.length > 0"
-      class="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      ref="tagsScrollRef"
+      :style="tagsMaskStyle"
+      class="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <button
         v-for="t in tags.slice(0, 20)"
@@ -90,7 +166,7 @@ const kinds: { id: ItemKindFilter; label: string }[] = [
             ? 'bg-[var(--accent-tint)] text-[var(--focus-ring)]'
             : 'bg-[var(--bg-subtle)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]'
         "
-        @click="app.activeTag = app.activeTag === t.tag ? null : t.tag"
+        @click="toggleTag(t.tag, $event)"
       >
         <span>#{{ t.tag }}</span>
         <span class="font-mono text-[11px] opacity-65 tabular-nums">{{ t.count }}</span>

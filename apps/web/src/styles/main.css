@@ -260,30 +260,128 @@
   color: var(--fg-secondary);
 }
 
-/* Crisp origin-aware popover/select entrance (waits for reka-ui isPositioned) */
-@keyframes sp-pop-in {
-  from {
+/* Interruptible origin-aware popover/select transition (waits for reka-ui isPositioned) */
+.sp-pop-content {
+  transform-origin: var(--reka-popper-transform-origin, top left);
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+
+  @starting-style {
     opacity: 0;
     transform: scale(0.96);
   }
-  to {
-    opacity: 1;
-    transform: scale(1);
+}
+
+.sp-pop-content[data-state='closed'] {
+  opacity: 0;
+  transform: scale(0.97);
+  pointer-events: none;
+}
+
+/* Occasional overlay backdrop fade (interruptible, non-blocking on close) */
+.sp-backdrop {
+  opacity: 1;
+  transition: opacity 180ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
   }
 }
 
-.sp-pop-content {
-  transform-origin: var(--reka-popper-transform-origin, top left);
-  animation: sp-pop-in 140ms var(--ease-out) both;
+.sp-backdrop[data-state='closed'] {
+  opacity: 0;
+  pointer-events: none;
 }
 
+/* Occasional modal entrance (Settings, QuickAdd, AI modals, Delete confirm — never scale(0)) */
+.sp-modal-content {
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.sp-modal-content[data-state='closed'] {
+  opacity: 0;
+  transform: scale(0.97);
+  pointer-events: none;
+}
+
+/* Desktop right-side inspector drawer (spatial consistency from right edge) */
+.sp-drawer-right {
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 240ms var(--ease-drawer),
+    transform 260ms var(--ease-drawer);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+}
+
+.sp-drawer-right[data-state='closed'] {
+  opacity: 0;
+  transform: translateX(24px);
+  pointer-events: none;
+}
+
+/* Full-screen ImageLightbox Vue <Transition name="sp-lightbox"> */
+.sp-lightbox-enter-active,
+.sp-lightbox-leave-active {
+  transition: opacity 180ms var(--ease-out);
+}
+
+.sp-lightbox-enter-active .sp-lightbox-stage,
+.sp-lightbox-leave-active .sp-lightbox-stage {
+  transition: transform 180ms var(--ease-out);
+}
+
+.sp-lightbox-leave-active {
+  pointer-events: none;
+}
+
+.sp-lightbox-enter-from,
+.sp-lightbox-leave-to {
+  opacity: 0;
+}
+
+.sp-lightbox-enter-from .sp-lightbox-stage,
+.sp-lightbox-leave-to .sp-lightbox-stage {
+  transform: scale(0.96);
+}
+
+/* Reduced motion: drop spatial transforms, keep gentle opacity comprehension fades */
 @media (prefers-reduced-motion: reduce) {
   .pressable,
   .sp-card-surface,
-  .sp-tooltip,
-  .sp-pop-content {
+  .sp-tooltip {
     transition-duration: 0.01ms !important;
-    animation: none !important;
+    transform: none !important;
+  }
+
+  .sp-pop-content,
+  .sp-modal-content,
+  .sp-drawer-right,
+  .sp-backdrop,
+  .sp-lightbox-enter-active,
+  .sp-lightbox-leave-active {
+    transform: none !important;
+    transition: opacity 120ms ease-out !important;
+  }
+
+  .sp-lightbox-enter-from .sp-lightbox-stage,
+  .sp-lightbox-leave-to .sp-lightbox-stage {
     transform: none !important;
   }
 }

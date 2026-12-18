@@ -238,7 +238,7 @@ function switchView(mode: 'list' | 'canvas') {
 
       <IconButton
         :label="resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
-        class="rounded-full"
+        class="hidden rounded-full sm:inline-flex"
         @click="toggleTheme()"
       >
         <SolarSun2Linear v-if="resolvedTheme === 'dark'" aria-hidden="true" class="size-[19px]" />

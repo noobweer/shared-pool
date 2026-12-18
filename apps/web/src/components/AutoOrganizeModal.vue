@@ -140,10 +140,12 @@ async function applyPlan() {
 <template>
   <DialogRoot :open="open" @update:open="emit('update:open', $event)">
     <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-[var(--z-modal)] bg-black/40 backdrop-blur-[1px]" />
+      <DialogOverlay
+        class="sp-backdrop fixed inset-0 z-[var(--z-modal)] bg-black/40 backdrop-blur-[1px]"
+      />
       <DialogContent
         tabindex="-1"
-        class="sp-overlay fixed top-1/2 left-1/2 z-[var(--z-modal)] flex max-h-[82dvh] w-[calc(100vw-24px)] max-w-[520px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl focus:outline-none"
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-modal)] flex max-h-[82dvh] w-[calc(100vw-24px)] max-w-[520px] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl focus:outline-none"
         @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
       >
         <div

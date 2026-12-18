@@ -867,15 +867,6 @@ function openExternal(url?: string) {
           class="sp-card-actions absolute top-2 right-2 z-10 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/92 p-1 backdrop-blur-md shadow-[var(--shadow-pill)]"
         >
           <IconButton
-            v-if="it.url"
-            label="Open link"
-            size="sm"
-            class="sp-active-pill rounded-lg"
-            @click="openExternal(it.url)"
-          >
-            <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
-          </IconButton>
-          <IconButton
             :label="activeCopiedRef === it.ref_tag ? 'Copied' : `Copy ${it.ref_tag}`"
             size="sm"
             class="rounded-lg"
@@ -887,6 +878,15 @@ function openExternal(url?: string) {
               class="size-4 text-[var(--focus-ring)]"
             />
             <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
+          </IconButton>
+          <IconButton
+            v-if="it.url"
+            label="Open link"
+            size="sm"
+            class="sp-active-pill rounded-lg"
+            @click="openExternal(it.url)"
+          >
+            <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
           </IconButton>
         </div>
       </article>

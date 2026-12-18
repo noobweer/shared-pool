@@ -117,61 +117,65 @@ useEventListener(
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="item"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Image preview"
-      class="pointer-events-auto fixed inset-0 z-[var(--z-lightbox)] flex items-center justify-center bg-black/90 backdrop-blur-sm"
-      @pointerdown.stop
-      @click.self.stop="emit('close')"
-      @wheel.prevent="onWheel"
-    >
-      <!-- Floating zoom controls -->
+    <Transition name="sp-lightbox">
       <div
-        class="sp-pill pointer-events-auto fixed bottom-5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full px-2 py-1"
+        v-if="item"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Image preview"
+        class="pointer-events-auto fixed inset-0 z-[var(--z-lightbox)] flex items-center justify-center bg-black/90 backdrop-blur-sm"
+        @pointerdown.stop
+        @click.self.stop="emit('close')"
+        @wheel.prevent="onWheel"
       >
-        <IconButton label="Zoom out" shortcut="-" size="sm" @click="zoomBy(-0.25)">
-          <SolarMagniferZoomOutLinear aria-hidden="true" class="size-4" />
-        </IconButton>
-        <span class="min-w-[44px] text-center font-mono text-[11px] tabular-nums">
-          {{ Math.round(zoom * 100) }}%
-        </span>
-        <IconButton label="Zoom in" shortcut="+" size="sm" @click="zoomBy(0.25)">
-          <SolarMagniferZoomInLinear aria-hidden="true" class="size-4" />
-        </IconButton>
-        <IconButton label="Reset zoom" shortcut="0" size="sm" @click="resetView">
-          <SolarRestartLinear aria-hidden="true" class="size-4" />
-        </IconButton>
-      </div>
-
-      <div class="pointer-events-auto fixed top-4 right-4 z-10" @pointerdown.stop>
-        <IconButton
-          label="Close image preview"
-          shortcut="Esc"
-          class="sp-pill rounded-full"
-          @click.stop="emit('close')"
+        <!-- Floating zoom controls -->
+        <div
+          class="sp-pill pointer-events-auto fixed bottom-5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full px-2 py-1"
         >
-          <SolarCloseCircleLinear aria-hidden="true" class="size-5" />
-        </IconButton>
-      </div>
+          <IconButton label="Zoom out" shortcut="-" size="sm" @click="zoomBy(-0.25)">
+            <SolarMagniferZoomOutLinear aria-hidden="true" class="size-4" />
+          </IconButton>
+          <span class="min-w-[44px] text-center font-mono text-[11px] tabular-nums">
+            {{ Math.round(zoom * 100) }}%
+          </span>
+          <IconButton label="Zoom in" shortcut="+" size="sm" @click="zoomBy(0.25)">
+            <SolarMagniferZoomInLinear aria-hidden="true" class="size-4" />
+          </IconButton>
+          <IconButton label="Reset zoom" shortcut="0" size="sm" @click="resetView">
+            <SolarRestartLinear aria-hidden="true" class="size-4" />
+          </IconButton>
+        </div>
 
-      <img
-        :src="resolveMediaUrl(item.media_url || item.thumb_url)"
-        :alt="item.title"
-        draggable="false"
-        class="max-h-[90dvh] max-w-[92vw] touch-none select-none object-contain"
-        :class="zoom > 1 ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'"
-        :style="{
-          transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`,
-          transition: dragging ? 'none' : 'transform 160ms var(--ease-out)',
-        }"
-        @dblclick="toggleDoubleClick"
-        @pointerdown="onPointerDown"
-        @pointermove="onPointerMove"
-        @pointerup="endPointer"
-        @pointercancel="endPointer"
-      />
-    </div>
+        <div class="pointer-events-auto fixed top-4 right-4 z-10" @pointerdown.stop>
+          <IconButton
+            label="Close image preview"
+            shortcut="Esc"
+            class="sp-pill rounded-full"
+            @click.stop="emit('close')"
+          >
+            <SolarCloseCircleLinear aria-hidden="true" class="size-5" />
+          </IconButton>
+        </div>
+
+        <div class="sp-lightbox-stage flex items-center justify-center">
+          <img
+            :src="resolveMediaUrl(item.media_url || item.thumb_url)"
+            :alt="item.title"
+            draggable="false"
+            class="max-h-[90dvh] max-w-[92vw] touch-none select-none object-contain"
+            :class="zoom > 1 ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'"
+            :style="{
+              transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`,
+              transition: dragging ? 'none' : 'transform 160ms var(--ease-out)',
+            }"
+            @dblclick="toggleDoubleClick"
+            @pointerdown="onPointerDown"
+            @pointermove="onPointerMove"
+            @pointerup="endPointer"
+            @pointercancel="endPointer"
+          />
+        </div>
+      </div>
+    </Transition>
   </Teleport>
 </template>
