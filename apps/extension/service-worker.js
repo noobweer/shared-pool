@@ -1,0 +1,112 @@
+// Manifest V3 Service Worker — zero in-memory state; reads config from chrome.storage on every event.
+
+const MENU_SAVE_PAGE = 'sp-save-page'
+const MENU_SAVE_LINK = 'sp-save-link'
+const MENU_SAVE_IMAGE = 'sp-save-image'
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: MENU_SAVE_PAGE,
+      title: 'Save page to Shared Pool',
+      contexts: ['page'],
+    })
+    chrome.contextMenus.create({
+      id: MENU_SAVE_LINK,
+      title: 'Save link to Shared Pool',
+      contexts: ['link'],
+    })
+    chrome.contextMenus.create({
+      id: MENU_SAVE_IMAGE,
+      title: 'Save image to Shared Pool',
+      contexts: ['image'],
+    })
+  })
+})
+
+async function getConfig() {
+  const data = await chrome.storage.sync.get(['serverUrl', 'apiToken', 'defaultSpaceId'])
+  return {
+    serverUrl: (data.serverUrl || '').replace(/\/+$/, ''),
+    apiToken: data.apiToken || '',
+    defaultSpaceId: data.defaultSpaceId || '',
+  }
+}
+
+async function flashBadge(text, color) {
+  await chrome.action.setBadgeText({ text })
+  await chrome.action.setBadgeBackgroundColor({ color })
+  setTimeout(async () => {
+    try {
+      await chrome.action.setBadgeText({ text: '' })
+    } catch {
+      // ignore if worker suspended
+    }
+  }, 2400)
+}
+
+async function notify(title, message) {
+  await chrome.notifications.create({
+    type: 'basic',
+    iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
+    title,
+    message,
+  })
+}
+
+async function saveURL(targetUrl, spaceId, note = '', tags = []) {
+  const cfg = await getConfig()
+  if (!cfg.serverUrl || !cfg.apiToken) {
+    await flashBadge('!', '#dc2626')
+    await notify('Shared Pool not configured', 'Click the extension icon to set your Server URL and API Token.')
+    return { ok: false, error: 'Not configured' }
+  }
+
+  const body = { url: targetUrl }
+  if (spaceId) body.space_id = spaceId
+  if (note) body.user_note = note
+  if (tags.length) body.tags = tags
+
+  const res = await fetch(`${cfg.serverUrl}/api/v1/items`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cfg.apiToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }))
+    await flashBadge('!', '#dc2626')
+    await notify('Save failed', err.detail || 'Could not save to Shared Pool.')
+    return { ok: false, error: err.detail || 'Request failed' }
+  }
+
+  const data = await res.json()
+  await flashBadge('✓', '#18181b')
+  if (data.duplicate) {
+    await notify('Already in Shared Pool', `Saved in ${data.item.space_name || 'your pool'} (${data.item.ref_tag})`)
+  } else {
+    await notify('Saved to Shared Pool', `${data.item.title || targetUrl} · ${data.item.ref_tag}`)
+  }
+  return { ok: true, data }
+}
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  const cfg = await getConfig()
+  const spaceId = cfg.defaultSpaceId || ''
+
+  try {
+    if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
+      await saveURL(info.srcUrl, spaceId)
+    } else if (info.menuItemId === MENU_SAVE_LINK && info.linkUrl) {
+      await saveURL(info.linkUrl, spaceId)
+    } else if (info.menuItemId === MENU_SAVE_PAGE && (info.pageUrl || tab?.url)) {
+      await saveURL(info.pageUrl || tab.url, spaceId)
+    }
+  } catch (err) {
+    await flashBadge('!', '#dc2626')
+    await notify('Shared Pool error', String(err?.message || err))
+  }
+})

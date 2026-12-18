@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Shared Pool</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="root">
+      <header class="header">
+        <div class="brand">
+          <span class="dot" aria-hidden="true"></span>
+          <span>Shared Pool</span>
+        </div>
+        <button id="toggle-settings" type="button" class="icon-btn" aria-label="Settings">⚙</button>
+      </header>
+
+      <!-- Settings View -->
+      <section id="settings-view" class="panel" hidden>
+        <div class="field">
+          <label for="server-url">Server URL</label>
+          <input id="server-url" type="url" placeholder="https://pool.yourdomain.com" />
+        </div>
+        <div class="field">
+          <label for="api-token">API Token</label>
+          <input id="api-token" type="password" placeholder="sp_live_..." />
+        </div>
+        <button id="save-settings" type="button" class="primary-btn">Connect</button>
+        <p id="settings-msg" class="status" role="status"></p>
+      </section>
+
+      <!-- Capture View -->
+      <section id="capture-view" class="panel" hidden>
+        <div class="preview">
+          <div id="tab-title" class="tab-title">Current tab</div>
+          <div id="tab-url" class="tab-url"></div>
+        </div>
+
+        <div class="field">
+          <label for="space-select">Space</label>
+          <select id="space-select"></select>
+        </div>
+
+        <div class="field">
+          <label for="tags-input">Tags</label>
+          <input id="tags-input" type="text" placeholder="ui, dark, reference" />
+        </div>
+
+        <div class="field">
+          <label for="note-input">Personal note</label>
+          <textarea id="note-input" rows="2" placeholder="Why save this?"></textarea>
+        </div>
+
+        <button id="save-btn" type="button" class="primary-btn">Save tab</button>
+        <div id="result-box" class="result" hidden>
+          <span id="result-text"></span>
+          <button id="copy-ref" type="button" class="chip-btn" hidden>Copy tag</button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

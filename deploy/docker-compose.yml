@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sharedpool}
+      POSTGRES_USER: ${POSTGRES_USER:-sharedpool}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sharedpool} -d ${POSTGRES_DB:-sharedpool}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-sharedpool}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-sharedpool}?sslmode=disable
+      MEDIA_DIR: /data/media
+      PUBLIC_BASE_URL: https://${SITE_HOST:-pool.localhost}
+      SESSION_SECRET: ${SESSION_SECRET:-dev-change-me-in-production-32bytes}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash-lite}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      WEB_DIST_DIR: /app/web
+    volumes:
+      - media_data:/data/media
+    networks:
+      - internal
+      - traefik-net
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=traefik-net"
+      - "traefik.http.routers.shared-pool.rule=Host(`${SITE_HOST:-pool.localhost}`)"
+      - "traefik.http.routers.shared-pool.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+      - "traefik.http.routers.shared-pool.tls=true"
+      - "traefik.http.routers.shared-pool.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
+      - "traefik.http.services.shared-pool.loadbalancer.server.port=8080"
+
+volumes:
+  pg_data:
+  media_data:
+
+networks:
+  internal:
+  traefik-net:
+    external: true
