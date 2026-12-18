@@ -87,7 +87,7 @@ async function submit() {
     <div class="sp-surface sp-squircle w-full max-w-[360px] rounded-2xl p-6">
       <div class="mb-6 flex items-center gap-2.5">
         <div
-          class="flex size-9 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[#0ea5e9] dark:text-[#38bdf8]"
+          class="flex size-9 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--brand-mark)]"
         >
           <BrandLogo class="size-6" />
         </div>

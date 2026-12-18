@@ -17,7 +17,7 @@
   --fg-inverse: light-dark(#ffffff, #101012);
 
   --focus-ring: light-dark(#0070cc, #58a6ff);
-  --brand-fish: light-dark(#0ea5e9, #38bdf8);
+  --brand-fish: light-dark(#292524, #d6d3d1);
 
   --shadow-specular: inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.12));
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);

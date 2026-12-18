@@ -34,6 +34,7 @@
   --fg-inverse: light-dark(#ffffff, #101012);
 
   --focus-ring: light-dark(#0070cc, #58a6ff);
+  --brand-mark: light-dark(#292524, #d6d3d1);
   --accent-tint: light-dark(rgba(0, 112, 204, 0.09), rgba(88, 166, 255, 0.15));
   --danger: light-dark(#dc2626, #f87171);
   --danger-tint: light-dark(rgba(220, 38, 38, 0.1), rgba(248, 113, 113, 0.16));

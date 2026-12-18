@@ -53,7 +53,7 @@ function switchView(mode: 'list' | 'canvas') {
       class="sp-pill pointer-events-auto flex h-11 min-w-0 shrink items-center gap-1 justify-self-start rounded-full px-1.5"
     >
       <div
-        class="hidden size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[#0ea5e9] dark:text-[#38bdf8] sm:flex"
+        class="hidden size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--brand-mark)] sm:flex"
         aria-hidden="true"
       >
         <BrandLogo class="size-5" />
