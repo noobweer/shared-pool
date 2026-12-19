@@ -2,15 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/events"
-	"github.com/shared-pool/server/internal/shortid"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type ListSectionsOutput struct {
@@ -94,11 +92,11 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if _, err := s.Queries.GetSpaceForUser(ctx, db.GetSpaceForUserParams{ID: input.SpaceID, UserID: u.ID}); err != nil {
-			return nil, huma.Error404NotFound("space not found")
-		}
-		rows, err := s.Queries.ListSectionsBySpace(ctx, input.SpaceID)
+		rows, err := s.PoolSvc.ListSections(ctx, u.ID, input.SpaceID)
 		if err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("space not found")
+			}
 			return nil, huma.Error500InternalServerError("list sections", err)
 		}
 		out := &ListSectionsOutput{}
@@ -119,36 +117,22 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: input.SpaceID, UserID: u.ID}); err != nil {
-			return nil, huma.Error404NotFound("space not found or read-only")
-		}
-		w := input.Body.Width
-		if w < 240 {
-			w = 640
-		}
-		h := input.Body.Height
-		if h < 180 {
-			h = 420
-		}
-		color := strings.TrimSpace(input.Body.Color)
-		if color == "" {
-			color = "neutral"
-		}
-		row, err := s.Queries.CreateSection(ctx, db.CreateSectionParams{
-			ShortID: "sec_" + shortid.New(6),
+		row, err := s.PoolSvc.CreateSection(ctx, pool.CreateSectionInput{
+			UserID:  u.ID,
 			SpaceID: input.SpaceID,
-			Title:   strings.TrimSpace(input.Body.Title),
+			Title:   input.Body.Title,
 			X:       input.Body.X,
 			Y:       input.Body.Y,
-			Width:   w,
-			Height:  h,
-			Color:   color,
-			ZIndex:  0,
+			Width:   input.Body.Width,
+			Height:  input.Body.Height,
+			Color:   input.Body.Color,
 		})
 		if err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("space not found or read-only")
+			}
 			return nil, huma.Error500InternalServerError("create section", err)
 		}
-		s.publishSpaceEvent(ctx, row.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: row.SpaceID.String()})
 		out := &SectionOutput{}
 		out.Body.Section = toSectionDTO(row)
 		return out, nil
@@ -164,25 +148,23 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		sec, err := s.Queries.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: input.ID, UserID: u.ID})
-		if err != nil {
-			return nil, huma.Error404NotFound("section not found")
-		}
-		row, err := s.Queries.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
-			ID:      sec.ID,
-			SpaceID: sec.SpaceID,
-			Title:   input.Body.Title,
-			X:       input.Body.X,
-			Y:       input.Body.Y,
-			Width:   input.Body.Width,
-			Height:  input.Body.Height,
-			Color:   input.Body.Color,
-			ZIndex:  input.Body.ZIndex,
+		row, err := s.PoolSvc.UpdateSection(ctx, pool.UpdateSectionInput{
+			UserID:    u.ID,
+			SectionID: input.ID,
+			Title:     input.Body.Title,
+			X:         input.Body.X,
+			Y:         input.Body.Y,
+			Width:     input.Body.Width,
+			Height:    input.Body.Height,
+			Color:     input.Body.Color,
+			ZIndex:    input.Body.ZIndex,
 		})
 		if err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("section not found")
+			}
 			return nil, huma.Error500InternalServerError("update section", err)
 		}
-		s.publishSpaceEvent(ctx, row.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: row.SpaceID.String()})
 		out := &SectionOutput{}
 		out.Body.Section = toSectionDTO(row)
 		return out, nil
@@ -200,14 +182,12 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		sec, err := s.Queries.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: input.ID, UserID: u.ID})
-		if err != nil {
-			return nil, huma.Error404NotFound("section not found")
-		}
-		if err := s.Queries.DeleteSectionScoped(ctx, db.DeleteSectionScopedParams{ID: sec.ID, SpaceID: sec.SpaceID}); err != nil {
+		if err := s.PoolSvc.DeleteSection(ctx, u.ID, input.ID); err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("section not found")
+			}
 			return nil, huma.Error500InternalServerError("delete section", err)
 		}
-		s.publishSpaceEvent(ctx, sec.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: sec.SpaceID.String()})
 		return &struct{}{}, nil
 	})
 
@@ -221,68 +201,34 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		tx, err := s.Pool.Begin(ctx)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("begin batch transaction", err)
-		}
-		defer tx.Rollback(ctx)
-		q := s.Queries.WithTx(tx)
-
-		out := &BatchCanvasOutput{}
-		touchedSpaces := make(map[uuid.UUID]struct{})
-		for _, m := range input.Body.Items {
-			item, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: m.ID, UserID: u.ID})
-			if err != nil {
-				continue
-			}
-			secNull := uuid.NullUUID{}
-			if m.SectionID != nil && *m.SectionID != uuid.Nil {
-				sec, sErr := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: *m.SectionID, UserID: u.ID})
-				if sErr == nil && sec.SpaceID == item.SpaceID {
-					secNull = uuid.NullUUID{UUID: sec.ID, Valid: true}
-				}
-			}
-			w := m.CanvasW
-			if w < 180 {
-				w = 280
-			}
-			if _, err := q.UpdateItemCanvasPlacementScoped(ctx, db.UpdateItemCanvasPlacementScopedParams{
-				ID:           item.ID,
-				SpaceID:      item.SpaceID,
-				SectionID:    secNull,
+		items := make([]pool.CanvasItemMove, len(input.Body.Items))
+		for i, m := range input.Body.Items {
+			items[i] = pool.CanvasItemMove{
+				ID:           m.ID,
+				SectionID:    m.SectionID,
 				CanvasPlaced: m.CanvasPlaced,
 				CanvasX:      m.CanvasX,
 				CanvasY:      m.CanvasY,
-				CanvasW:      w,
-			}); err == nil {
-				out.Body.UpdatedItems++
-				touchedSpaces[item.SpaceID] = struct{}{}
+				CanvasW:      m.CanvasW,
 			}
 		}
-		for _, sm := range input.Body.Sections {
-			sec, err := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: sm.ID, UserID: u.ID})
-			if err != nil {
-				continue
-			}
-			x, y, w, h := sm.X, sm.Y, sm.Width, sm.Height
-			if _, err := q.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
-				ID:      sec.ID,
-				SpaceID: sec.SpaceID,
-				X:       &x,
-				Y:       &y,
-				Width:   &w,
-				Height:  &h,
-			}); err == nil {
-				out.Body.UpdatedSections++
-				touchedSpaces[sec.SpaceID] = struct{}{}
+		sections := make([]pool.CanvasSectionMove, len(input.Body.Sections))
+		for i, sm := range input.Body.Sections {
+			sections[i] = pool.CanvasSectionMove{
+				ID:     sm.ID,
+				X:      sm.X,
+				Y:      sm.Y,
+				Width:  sm.Width,
+				Height: sm.Height,
 			}
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, huma.Error500InternalServerError("commit canvas batch", err)
+		res, err := s.PoolSvc.BatchUpdateCanvas(ctx, u.ID, items, sections)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("batch canvas update", err)
 		}
-		for spID := range touchedSpaces {
-			s.publishSpaceEvent(ctx, spID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: spID.String()})
-		}
+		out := &BatchCanvasOutput{}
+		out.Body.UpdatedItems = res.UpdatedItems
+		out.Body.UpdatedSections = res.UpdatedSections
 		return out, nil
 	})
 }

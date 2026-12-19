@@ -56,12 +56,13 @@ func main() {
 
 	queries := dbqueries.New(dbPool)
 	eventBroker := events.NewBroker()
+	authSvc := auth.NewService(dbPool, queries, eventBroker)
 	aiSvc := ai.NewService(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiEmbeddingModel, mediaStore, queries)
 	aiSvc.SetEvents(eventBroker)
 	ext := extract.New()
-	poolSvc := pool.NewService(queries, ext, mediaStore, aiSvc)
+	poolSvc := pool.NewService(dbPool, queries, ext, mediaStore, aiSvc)
 	poolSvc.SetEvents(eventBroker)
-	tgBot := telegram.New(cfg.TelegramBotToken, queries, poolSvc, mediaStore)
+	tgBot := telegram.New(cfg.TelegramBotToken, authSvc, poolSvc)
 	tgBot.SetPublicBaseURL(cfg.PublicBaseURL)
 
 	var wg sync.WaitGroup
@@ -80,13 +81,10 @@ func main() {
 	}()
 
 	srv := &api.Server{
-		Pool:          dbPool,
-		Queries:       queries,
-		Extractor:     ext,
-		Media:         mediaStore,
-		AI:            aiSvc,
+		AuthSvc:       authSvc,
 		PoolSvc:       poolSvc,
 		Events:        eventBroker,
+		PublicBaseURL: cfg.PublicBaseURL,
 		SecureCookies: strings.HasPrefix(strings.ToLower(cfg.PublicBaseURL), "https://"),
 	}
 
@@ -94,11 +92,8 @@ func main() {
 	api.NewHumaAPI(mux, srv)
 
 	mcpHandler := poolmcp.NewHTTPHandler(poolmcp.Deps{
-		Queries:   queries,
-		Extractor: srv.Extractor,
-		Media:     mediaStore,
-		AI:        aiSvc,
-		PoolSvc:   poolSvc,
+		PoolSvc: poolSvc,
+		Media:   mediaStore,
 	})
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
@@ -110,7 +105,7 @@ func main() {
 
 	authLimiter := auth.NewIPRateLimiter(20, 10)
 	csrfGuardedMux := withSessionCSRFGuard(cfg.PublicBaseURL, mux)
-	handler := withRecover(withRequestLog(withCORS(cfg.PublicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux)))))
+	handler := withRecover(withRequestLog(withHTTPDeadlines(withCORS(cfg.PublicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux))))))
 
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,

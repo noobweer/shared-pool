@@ -2,15 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/shortid"
 )
 
 type CreateTokenInput struct {
@@ -55,7 +52,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		rows, err := s.Queries.ListAPITokens(ctx, u.ID)
+		rows, err := s.AuthSvc.ListAPITokens(ctx, u.ID)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list tokens", err)
 		}
@@ -83,26 +80,17 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		raw, prefix, hash, err := auth.GenerateAPIToken()
+		res, err := s.AuthSvc.CreateAPIToken(ctx, u.ID, input.Body.Name)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("generate token", err)
-		}
-		row, err := s.Queries.CreateAPIToken(ctx, db.CreateAPITokenParams{
-			UserID:    u.ID,
-			Name:      strings.TrimSpace(input.Body.Name),
-			TokenHash: hash,
-			Prefix:    prefix,
-		})
-		if err != nil {
-			return nil, huma.Error500InternalServerError("save token", err)
+			return nil, huma.Error500InternalServerError("create token", err)
 		}
 		out := &CreateTokenOutput{}
-		out.Body.RawToken = raw
+		out.Body.RawToken = res.RawToken
 		out.Body.Token = APITokenDTO{
-			ID:        row.ID,
-			Name:      row.Name,
-			Prefix:    row.Prefix,
-			CreatedAt: row.CreatedAt,
+			ID:        res.Token.ID,
+			Name:      res.Token.Name,
+			Prefix:    res.Token.Prefix,
+			CreatedAt: res.Token.CreatedAt,
 		}
 		return out, nil
 	})
@@ -119,7 +107,10 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if err := s.Queries.DeleteAPIToken(ctx, db.DeleteAPITokenParams{ID: input.ID, UserID: u.ID}); err != nil {
+		if err := s.AuthSvc.DeleteAPIToken(ctx, u.ID, input.ID); err != nil {
+			if errors.Is(err, auth.ErrNotFound) {
+				return nil, huma.Error404NotFound("api token not found")
+			}
 			return nil, huma.Error500InternalServerError("delete api token", err)
 		}
 		return &struct{}{}, nil
@@ -135,7 +126,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if err := s.Queries.UnlinkTelegramUser(ctx, u.ID); err != nil {
+		if err := s.AuthSvc.UnlinkTelegram(ctx, u.ID); err != nil {
 			return nil, huma.Error500InternalServerError("unlink telegram", err)
 		}
 		return &struct{}{}, nil
@@ -151,11 +142,11 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if u.Role != "owner" {
-			return nil, huma.Error403Forbidden("only owner can manage invites")
-		}
-		rows, err := s.Queries.ListInvitesByCreator(ctx, u.ID)
+		rows, err := s.AuthSvc.ListInvites(ctx, u)
 		if err != nil {
+			if errors.Is(err, auth.ErrForbidden) {
+				return nil, huma.Error403Forbidden("only owner can manage invites")
+			}
 			return nil, huma.Error500InternalServerError("list invites", err)
 		}
 		out := &ListInvitesOutput{}
@@ -181,15 +172,11 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if u.Role != "owner" {
-			return nil, huma.Error403Forbidden("only owner can create invites")
-		}
-		row, err := s.Queries.CreateInvite(ctx, db.CreateInviteParams{
-			Code:      shortid.New(10),
-			CreatedBy: u.ID,
-			ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
-		})
+		row, err := s.AuthSvc.CreateInvite(ctx, u)
 		if err != nil {
+			if errors.Is(err, auth.ErrForbidden) {
+				return nil, huma.Error403Forbidden("only owner can create invites")
+			}
 			return nil, huma.Error500InternalServerError("create invite", err)
 		}
 		out := &CreateInviteOutput{}
@@ -213,18 +200,14 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if u.Role != "owner" {
-			return nil, huma.Error403Forbidden("only owner can delete invites")
-		}
-		deleted, err := s.Queries.DeleteInvite(ctx, db.DeleteInviteParams{
-			Code:      strings.TrimSpace(input.Code),
-			CreatedBy: u.ID,
-		})
-		if err != nil {
+		if err := s.AuthSvc.DeleteInvite(ctx, u, input.Code); err != nil {
+			if errors.Is(err, auth.ErrForbidden) {
+				return nil, huma.Error403Forbidden("only owner can delete invites")
+			}
+			if errors.Is(err, auth.ErrNotFound) {
+				return nil, huma.Error404NotFound("invite not found")
+			}
 			return nil, huma.Error500InternalServerError("delete invite", err)
-		}
-		if deleted == 0 {
-			return nil, huma.Error404NotFound("invite not found")
 		}
 		return &struct{}{}, nil
 	})

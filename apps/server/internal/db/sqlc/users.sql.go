@@ -171,9 +171,10 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 	return i, err
 }
 
-const deleteAPIToken = `-- name: DeleteAPIToken :exec
+const deleteAPIToken = `-- name: DeleteAPIToken :one
 DELETE FROM api_tokens
 WHERE id = $1 AND user_id = $2
+RETURNING token_hash
 `
 
 type DeleteAPITokenParams struct {
@@ -181,9 +182,11 @@ type DeleteAPITokenParams struct {
 	UserID uuid.UUID `json:"user_id"`
 }
 
-func (q *Queries) DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) error {
-	_, err := q.db.Exec(ctx, deleteAPIToken, arg.ID, arg.UserID)
-	return err
+func (q *Queries) DeleteAPIToken(ctx context.Context, arg DeleteAPITokenParams) (string, error) {
+	row := q.db.QueryRow(ctx, deleteAPIToken, arg.ID, arg.UserID)
+	var token_hash string
+	err := row.Scan(&token_hash)
+	return token_hash, err
 }
 
 const deleteExpiredSessions = `-- name: DeleteExpiredSessions :exec

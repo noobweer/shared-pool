@@ -4,20 +4,14 @@ import (
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/shared-pool/server/internal/ai"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/extract"
 	"github.com/shared-pool/server/internal/media"
 	"github.com/shared-pool/server/internal/pool"
 )
 
 type Deps struct {
-	Queries   *db.Queries
-	Extractor *extract.Extractor
-	Media     *media.Store
-	AI        *ai.Service
-	PoolSvc   *pool.Service
+	PoolSvc *pool.Service
+	Media   *media.Store
 }
 
 func NewHTTPHandler(deps Deps) http.Handler {

@@ -2,16 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/ai"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/events"
-	"github.com/shared-pool/server/internal/shortid"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type AIStatusOutput struct {
@@ -86,13 +84,11 @@ func (s *Server) registerAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		pending, _ := s.Queries.CountPendingEnrichmentForUser(ctx, u.ID)
+		st := s.PoolSvc.AIStatus(ctx, u.ID)
 		out := &AIStatusOutput{}
-		if s.AI != nil {
-			out.Body.Configured = s.AI.Configured()
-			out.Body.Model = s.AI.ModelName()
-		}
-		out.Body.PendingCount = pending
+		out.Body.Configured = st.Configured
+		out.Body.Model = st.Model
+		out.Body.PendingCount = st.PendingCount
 		return out, nil
 	})
 
@@ -111,14 +107,11 @@ func (s *Server) registerAI(api huma.API) {
 		if !aiLimiter.AllowKey("enrich:" + u.ID.String()) {
 			return nil, huma.Error429TooManyRequests("too many AI requests, try again shortly")
 		}
-		if _, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: input.ID, UserID: u.ID}); err != nil {
-			return nil, huma.Error404NotFound("item not found")
-		}
-		if err := s.Queries.ResetItemEnrichment(ctx, input.ID); err != nil {
+		if err := s.PoolSvc.ReEnrichItem(ctx, u.ID, input.ID); err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("item not found")
+			}
 			return nil, huma.Error500InternalServerError("reset enrichment", err)
-		}
-		if s.AI != nil {
-			s.AI.Wake()
 		}
 		return &struct{}{}, nil
 	})
@@ -133,30 +126,19 @@ func (s *Server) registerAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if s.AI == nil {
-			return nil, huma.Error503ServiceUnavailable("AI service unavailable")
-		}
 		if !aiLimiter.AllowKey("triage:" + u.ID.String()) {
 			return nil, huma.Error429TooManyRequests("too many AI requests, try again shortly")
 		}
-		inbox, err := s.Queries.GetInboxSpace(ctx, u.ID)
+		suggestions, mode, err := s.PoolSvc.PreviewInboxTriage(ctx, u.ID)
 		if err != nil {
-			return nil, huma.Error404NotFound("inbox space not found")
-		}
-		items, err := s.Queries.ListItemsBySpaceRaw(ctx, inbox.ID)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("list inbox items", err)
-		}
-		spaces, err := s.Queries.ListWritableSpacesForUser(ctx, u.ID)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("list spaces", err)
-		}
-		if len(items) > 30 {
-			items = items[:30]
-		}
-		suggestions, mode, err := s.AI.SuggestInboxTriage(ctx, items, spaces)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("triage failed", err)
+			switch {
+			case errors.Is(err, pool.ErrUnavailable):
+				return nil, huma.Error503ServiceUnavailable("AI service unavailable")
+			case errors.Is(err, pool.ErrNotFound):
+				return nil, huma.Error404NotFound("inbox space not found")
+			default:
+				return nil, huma.Error500InternalServerError("triage failed", err)
+			}
 		}
 		out := &TriagePreviewOutput{}
 		out.Body.Mode = mode
@@ -174,40 +156,16 @@ func (s *Server) registerAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		tx, err := s.Pool.Begin(ctx)
+		moves := make([]pool.TriageMove, len(input.Body.Moves))
+		for i, mv := range input.Body.Moves {
+			moves[i] = pool.TriageMove{ItemID: mv.ItemID, TargetSpaceID: mv.TargetSpaceID}
+		}
+		moved, err := s.PoolSvc.ApplyInboxTriage(ctx, u.ID, moves)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("begin triage transaction", err)
+			return nil, huma.Error500InternalServerError("apply triage", err)
 		}
-		defer tx.Rollback(ctx)
-		q := s.Queries.WithTx(tx)
-
 		out := &ApplyTriageOutput{}
-		touchedSpaces := make(map[uuid.UUID]struct{})
-		for _, mv := range input.Body.Moves {
-			orig, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: mv.ItemID, UserID: u.ID})
-			if err != nil {
-				continue
-			}
-			if _, err := q.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: mv.TargetSpaceID, UserID: u.ID}); err != nil {
-				continue
-			}
-			if _, err := q.MoveItemToSpaceAndSection(ctx, db.MoveItemToSpaceAndSectionParams{
-				ID:           mv.ItemID,
-				SpaceID:      mv.TargetSpaceID,
-				SectionID:    uuid.NullUUID{},
-				CanvasPlaced: false,
-			}); err == nil {
-				out.Body.Moved++
-				touchedSpaces[orig.SpaceID] = struct{}{}
-				touchedSpaces[mv.TargetSpaceID] = struct{}{}
-			}
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, huma.Error500InternalServerError("commit triage", err)
-		}
-		for spID := range touchedSpaces {
-			s.publishSpaceEvent(ctx, spID, u.ID, events.Event{Topic: events.TopicItemsChanged, SpaceID: spID.String()})
-		}
+		out.Body.Moved = moved
 		return out, nil
 	})
 
@@ -221,33 +179,19 @@ func (s *Server) registerAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if s.AI == nil {
-			return nil, huma.Error503ServiceUnavailable("AI service unavailable")
-		}
 		if !aiLimiter.AllowKey("organize:" + u.ID.String()) {
 			return nil, huma.Error429TooManyRequests("too many AI requests, try again shortly")
 		}
-		if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: input.SpaceID, UserID: u.ID}); err != nil {
-			return nil, huma.Error404NotFound("space not found or read-only")
-		}
-		allItems, err := s.Queries.ListItemsBySpaceRaw(ctx, input.SpaceID)
+		plan, err := s.PoolSvc.PreviewAutoOrganize(ctx, u.ID, input.SpaceID, input.Body.OnlyUnplaced)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("list space items", err)
-		}
-		filtered := make([]db.Item, 0, len(allItems))
-		for _, it := range allItems {
-			if input.Body.OnlyUnplaced && it.CanvasPlaced {
-				continue
+			switch {
+			case errors.Is(err, pool.ErrUnavailable):
+				return nil, huma.Error503ServiceUnavailable("AI service unavailable")
+			case errors.Is(err, pool.ErrNotFound):
+				return nil, huma.Error404NotFound("space not found or read-only")
+			default:
+				return nil, huma.Error500InternalServerError("build plan", err)
 			}
-			filtered = append(filtered, it)
-		}
-		sections, err := s.Queries.ListSectionsBySpace(ctx, input.SpaceID)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("list sections", err)
-		}
-		plan, err := s.AI.BuildAutoOrganizePlan(ctx, filtered, sections)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("build plan", err)
 		}
 		out := &AutoOrganizePreviewOutput{}
 		out.Body.Plan = *plan
@@ -264,99 +208,16 @@ func (s *Server) registerAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: input.SpaceID, UserID: u.ID}); err != nil {
-			return nil, huma.Error404NotFound("space not found or read-only")
-		}
-
-		tx, err := s.Pool.Begin(ctx)
+		res, err := s.PoolSvc.ApplyAutoOrganize(ctx, u.ID, input.SpaceID, input.Body.Plan)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("begin auto-organize transaction", err)
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("space not found or read-only")
+			}
+			return nil, huma.Error500InternalServerError("apply auto-organize", err)
 		}
-		defer tx.Rollback(ctx)
-		q := s.Queries.WithTx(tx)
-
 		out := &ApplyAutoOrganizeOutput{}
-		out.Body.CreatedSectionIDs = []uuid.UUID{}
-		sectionByTitle := map[string]uuid.UUID{}
-
-		for _, ps := range input.Body.Plan.Sections {
-			secW := ps.Width
-			if secW < 240 {
-				secW = 640
-			}
-			secH := ps.Height
-			if secH < 180 {
-				secH = 420
-			}
-			secTitle := strings.TrimSpace(ps.Title)
-			if secTitle == "" {
-				secTitle = "Section"
-			}
-			secColor := strings.TrimSpace(ps.Color)
-			if secColor == "" {
-				secColor = "neutral"
-			}
-			if ps.ExistingID != nil && *ps.ExistingID != uuid.Nil {
-				x, y, w, h := ps.X, ps.Y, secW, secH
-				if updated, err := q.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
-					ID:      *ps.ExistingID,
-					SpaceID: input.SpaceID,
-					X:       &x,
-					Y:       &y,
-					Width:   &w,
-					Height:  &h,
-				}); err == nil {
-					sectionByTitle[ps.Title] = updated.ID
-					continue
-				}
-			}
-			created, err := q.CreateSection(ctx, db.CreateSectionParams{
-				ShortID: "sec_" + shortid.New(6),
-				SpaceID: input.SpaceID,
-				Title:   secTitle,
-				X:       ps.X,
-				Y:       ps.Y,
-				Width:   secW,
-				Height:  secH,
-				Color:   secColor,
-				ZIndex:  0,
-			})
-			if err == nil {
-				sectionByTitle[ps.Title] = created.ID
-				out.Body.CreatedSectionIDs = append(out.Body.CreatedSectionIDs, created.ID)
-			}
-		}
-
-		for _, pl := range input.Body.Plan.Placements {
-			secNull := uuid.NullUUID{}
-			if id, ok := sectionByTitle[pl.SectionTitle]; ok {
-				secNull = uuid.NullUUID{UUID: id, Valid: true}
-			} else if pl.SectionID != nil && *pl.SectionID != uuid.Nil {
-				if sec, sErr := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: *pl.SectionID, UserID: u.ID}); sErr == nil && sec.SpaceID == input.SpaceID {
-					secNull = uuid.NullUUID{UUID: sec.ID, Valid: true}
-				}
-			}
-			w := pl.Width
-			if w < 180 {
-				w = 280
-			}
-			if _, err := q.UpdateItemCanvasPlacementScoped(ctx, db.UpdateItemCanvasPlacementScopedParams{
-				ID:           pl.ItemID,
-				SpaceID:      input.SpaceID,
-				SectionID:    secNull,
-				CanvasPlaced: true,
-				CanvasX:      pl.X,
-				CanvasY:      pl.Y,
-				CanvasW:      w,
-			}); err == nil {
-				out.Body.UpdatedItems++
-			}
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, huma.Error500InternalServerError("commit auto-organize", err)
-		}
-		s.publishSpaceEvent(ctx, input.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: input.SpaceID.String()})
-		s.publishSpaceEvent(ctx, input.SpaceID, u.ID, events.Event{Topic: events.TopicItemsChanged, SpaceID: input.SpaceID.String()})
+		out.Body.CreatedSectionIDs = res.CreatedSectionIDs
+		out.Body.UpdatedItems = res.UpdatedItems
 		return out, nil
 	})
 }

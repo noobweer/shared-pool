@@ -2,15 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/events"
-	"github.com/shared-pool/server/internal/shortid"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type ListSpacesOutput struct {
@@ -43,21 +41,6 @@ type SpaceOutput struct {
 	}
 }
 
-func (s *Server) resolveWritableSpace(ctx context.Context, userID uuid.UUID, spaceID *uuid.UUID) (uuid.UUID, string, string, error) {
-	if spaceID != nil && *spaceID != uuid.Nil {
-		sp, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: *spaceID, UserID: userID})
-		if err != nil {
-			return uuid.Nil, "", "", huma.Error404NotFound("target space not found or read-only")
-		}
-		return sp.ID, sp.Name, sp.ShortID, nil
-	}
-	inbox, err := s.Queries.GetInboxSpace(ctx, userID)
-	if err != nil {
-		return uuid.Nil, "", "", huma.Error404NotFound("inbox space not found")
-	}
-	return inbox.ID, inbox.Name, inbox.ShortID, nil
-}
-
 func (s *Server) registerSpaces(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-spaces",
@@ -69,7 +52,7 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		rows, err := s.Queries.ListSpacesForUser(ctx, u.ID)
+		rows, err := s.PoolSvc.ListSpaces(ctx, u.ID)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list spaces", err)
 		}
@@ -102,27 +85,15 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		icon := strings.TrimSpace(input.Body.Icon)
-		if icon == "" {
-			icon = "layers"
-		}
-		vis := input.Body.Visibility
-		if vis == "" {
-			vis = "private"
-		}
-		row, err := s.Queries.CreateSpace(ctx, db.CreateSpaceParams{
-			ShortID:    shortid.New(6),
-			OwnerID:    u.ID,
-			Name:       strings.TrimSpace(input.Body.Name),
-			Icon:       icon,
-			IsInbox:    false,
-			Visibility: vis,
-			SortOrder:  10,
+		row, err := s.PoolSvc.CreateSpace(ctx, pool.CreateSpaceInput{
+			UserID:     u.ID,
+			Name:       input.Body.Name,
+			Icon:       input.Body.Icon,
+			Visibility: input.Body.Visibility,
 		})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("create space", err)
 		}
-		s.publishUserEvent(u.ID, events.Event{Topic: events.TopicSpacesChanged, SpaceID: row.ID.String()})
 		out := &SpaceOutput{}
 		out.Body.Space = toSpaceDTO(row)
 		return out, nil
@@ -138,18 +109,20 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		row, err := s.Queries.UpdateSpace(ctx, db.UpdateSpaceParams{
-			ID:         input.ID,
-			OwnerID:    u.ID,
+		row, err := s.PoolSvc.UpdateSpace(ctx, pool.UpdateSpaceInput{
+			UserID:     u.ID,
+			SpaceID:    input.ID,
 			Name:       input.Body.Name,
 			Icon:       input.Body.Icon,
 			Visibility: input.Body.Visibility,
 			SortOrder:  input.Body.SortOrder,
 		})
 		if err != nil {
-			return nil, huma.Error404NotFound("space not found")
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("space not found")
+			}
+			return nil, huma.Error500InternalServerError("update space", err)
 		}
-		s.publishSpaceEvent(ctx, row.ID, u.ID, events.Event{Topic: events.TopicSpacesChanged, SpaceID: row.ID.String()})
 		out := &SpaceOutput{}
 		out.Body.Space = toSpaceDTO(row)
 		return out, nil
@@ -167,23 +140,11 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		audience, _ := s.Queries.ListSpaceAudience(ctx, input.ID)
-		mediaPaths, _ := s.Queries.ListSpaceMediaPaths(ctx, input.ID)
-		deleted, err := s.Queries.DeleteSpace(ctx, db.DeleteSpaceParams{ID: input.ID, OwnerID: u.ID})
-		if err != nil {
-			return nil, huma.Error500InternalServerError("delete space", err)
-		}
-		if deleted == 0 {
-			return nil, huma.Error404NotFound("space not found or cannot delete inbox")
-		}
-		for _, p := range mediaPaths {
-			s.Media.Delete(p.MediaPath, p.ThumbPath)
-		}
-		if s.Events != nil {
-			if len(audience) == 0 {
-				audience = []uuid.UUID{u.ID}
+		if err := s.PoolSvc.DeleteSpace(ctx, u.ID, input.ID); err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("space not found or cannot delete inbox")
 			}
-			s.Events.Publish(audience, events.Event{Topic: events.TopicSpacesChanged, SpaceID: input.ID.String()})
+			return nil, huma.Error500InternalServerError("delete space", err)
 		}
 		return &struct{}{}, nil
 	})

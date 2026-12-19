@@ -81,7 +81,7 @@ func TestParseMetadataUnicodeAndSpaces(t *testing.T) {
 }
 
 func TestSanitizeErr(t *testing.T) {
-	b := New("123456:SECRET_TOKEN", nil, nil, nil)
+	b := New("123456:SECRET_TOKEN", nil, nil)
 	got := b.sanitizeErr(errors.New("Get https://api.telegram.org/bot123456:SECRET_TOKEN/getUpdates: dial tcp timeout"))
 	if strings.Contains(got, "SECRET_TOKEN") {
 		t.Fatalf("token leaked in sanitized error: %s", got)
@@ -97,14 +97,14 @@ func TestFormatSavedCardAndMinimalKeyboard(t *testing.T) {
 		t.Fatalf("expected tap-to-copy code block: %s", card)
 	}
 
-	bLocal := New("tok", nil, nil, nil)
+	bLocal := New("tok", nil, nil)
 	bLocal.SetPublicBaseURL("http://localhost:5173")
 	kbLocal := buildItemKeyboard("abc123", bLocal.itemWebURL("abc123"))
 	if len(kbLocal.InlineKeyboard) != 1 || len(kbLocal.InlineKeyboard[0]) != 1 || kbLocal.InlineKeyboard[0][0].Text != "Undo" {
 		t.Fatalf("expected single Undo button on localhost, got %+v", kbLocal.InlineKeyboard)
 	}
 
-	bProd := New("tok", nil, nil, nil)
+	bProd := New("tok", nil, nil)
 	bProd.SetPublicBaseURL("https://pool.example.com/")
 	kbProd := buildItemKeyboard("abc123", bProd.itemWebURL("abc123"))
 	if len(kbProd.InlineKeyboard) != 1 || len(kbProd.InlineKeyboard[0]) != 2 || kbProd.InlineKeyboard[0][0].URL != "https://pool.example.com/?item=abc123" {
@@ -180,7 +180,7 @@ func TestMockTelegramAPIAndSafety(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	b := New("test-token", nil, nil, nil)
+	b := New("test-token", nil, nil)
 	b.apiBase = srv.URL
 
 	// 1. Minimal 3-command menu registration

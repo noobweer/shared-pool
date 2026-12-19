@@ -39,6 +39,7 @@ const (
 
 type ctxKey struct{}
 type sourceKey struct{}
+type credHashKey struct{}
 
 // Limit concurrent Argon2id hashes (64MB each) to prevent memory exhaustion DoS.
 var argonSem = make(chan struct{}, max(2, runtime.GOMAXPROCS(0)))
@@ -54,6 +55,15 @@ func init() {
 func WithUser(ctx context.Context, u *db.User, src AuthSource) context.Context {
 	ctx = context.WithValue(ctx, ctxKey{}, u)
 	return context.WithValue(ctx, sourceKey{}, src)
+}
+
+func WithCredentialHash(ctx context.Context, hash string) context.Context {
+	return context.WithValue(ctx, credHashKey{}, hash)
+}
+
+func CredentialHashFromContext(ctx context.Context) string {
+	h, _ := ctx.Value(credHashKey{}).(string)
+	return h
 }
 
 func UserFromContext(ctx context.Context) (*db.User, bool) {
@@ -150,7 +160,8 @@ func Middleware(queries *db.Queries) func(http.Handler) http.Handler {
 					hash := HashToken(raw)
 					if u, err := queries.GetUserByAPITokenHash(ctx, hash); err == nil {
 						_ = queries.TouchAPIToken(ctx, hash)
-						next.ServeHTTP(w, r.WithContext(WithUser(ctx, &u, SourceBearer)))
+						authedCtx := WithCredentialHash(WithUser(ctx, &u, SourceBearer), hash)
+						next.ServeHTTP(w, r.WithContext(authedCtx))
 						return
 					}
 				}
@@ -162,7 +173,8 @@ func Middleware(queries *db.Queries) func(http.Handler) http.Handler {
 			if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
 				hash := HashToken(cookie.Value)
 				if u, err := queries.GetUserBySessionHash(ctx, hash); err == nil {
-					next.ServeHTTP(w, r.WithContext(WithUser(ctx, &u, SourceSession)))
+					authedCtx := WithCredentialHash(WithUser(ctx, &u, SourceSession), hash)
+					next.ServeHTTP(w, r.WithContext(authedCtx))
 					return
 				}
 			}

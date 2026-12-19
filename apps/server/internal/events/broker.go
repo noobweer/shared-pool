@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ const (
 const (
 	defaultSubscriberBuffer = 16
 	maxSubscribersPerUser   = 10
+	maxGlobalSubscribers    = 500
 )
 
 var (
@@ -66,7 +68,10 @@ func PublishToSpace(
 	if resolver != nil && spaceID != uuid.Nil {
 		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		if ids, err := resolver.ListSpaceAudience(lookupCtx, spaceID); err == nil && len(ids) > 0 {
+		ids, err := resolver.ListSpaceAudience(lookupCtx, spaceID)
+		if err != nil {
+			slog.Warn("space audience lookup failed", "space_id", spaceID, "err", err)
+		} else if len(ids) > 0 {
 			recipients = ids
 		}
 	}
@@ -78,9 +83,30 @@ func PublishToSpace(
 	}
 }
 
+type subscriber struct {
+	ch        chan Event
+	done      chan struct{}
+	closeOnce sync.Once
+	credHash  string
+}
+
+func (s *subscriber) cancel() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
+}
+
+// Subscription represents one active SSE stream subscription.
+type Subscription struct {
+	Events      <-chan Event
+	Done        <-chan struct{}
+	Unsubscribe func()
+}
+
 type Broker struct {
 	mu        sync.RWMutex
-	subs      map[uuid.UUID]map[chan Event]struct{}
+	subs      map[uuid.UUID]map[*subscriber]struct{}
+	total     int
 	done      chan struct{}
 	closeOnce sync.Once
 	closed    bool
@@ -88,7 +114,7 @@ type Broker struct {
 
 func NewBroker() *Broker {
 	return &Broker{
-		subs: make(map[uuid.UUID]map[chan Event]struct{}),
+		subs: make(map[uuid.UUID]map[*subscriber]struct{}),
 		done: make(chan struct{}),
 	}
 }
@@ -101,46 +127,114 @@ func (b *Broker) Close() {
 	b.closeOnce.Do(func() {
 		b.mu.Lock()
 		b.closed = true
+		for _, set := range b.subs {
+			for sub := range set {
+				sub.cancel()
+			}
+		}
 		clear(b.subs)
+		b.total = 0
 		b.mu.Unlock()
 		close(b.done)
 	})
 }
 
-func (b *Broker) Subscribe(userID uuid.UUID) (<-chan Event, func(), error) {
+// Subscribe registers a new subscriber for userID, optionally tagged with credHash
+// (session or API token hash) so revoking that credential immediately closes its streams.
+func (b *Broker) Subscribe(userID uuid.UUID, credHash string) (*Subscription, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.closed {
-		return nil, nil, ErrBrokerClosed
+		return nil, ErrBrokerClosed
 	}
 
 	set := b.subs[userID]
-	if len(set) >= maxSubscribersPerUser {
-		return nil, nil, ErrTooManyConnections
+	if len(set) >= maxSubscribersPerUser || b.total >= maxGlobalSubscribers {
+		return nil, ErrTooManyConnections
 	}
 	if set == nil {
-		set = make(map[chan Event]struct{})
+		set = make(map[*subscriber]struct{})
 		b.subs[userID] = set
 	}
 
-	ch := make(chan Event, defaultSubscriberBuffer)
-	set[ch] = struct{}{}
+	sub := &subscriber{
+		ch:       make(chan Event, defaultSubscriberBuffer),
+		done:     make(chan struct{}),
+		credHash: credHash,
+	}
+	set[sub] = struct{}{}
+	b.total++
 
 	var unsubOnce sync.Once
 	unsub := func() {
 		unsubOnce.Do(func() {
+			sub.cancel()
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			if cur, ok := b.subs[userID]; ok {
-				delete(cur, ch)
+				if _, exists := cur[sub]; exists {
+					delete(cur, sub)
+					b.total--
+				}
 				if len(cur) == 0 {
 					delete(b.subs, userID)
 				}
 			}
 		})
 	}
-	return ch, unsub, nil
+	return &Subscription{
+		Events:      sub.ch,
+		Done:        sub.done,
+		Unsubscribe: unsub,
+	}, nil
+}
+
+// DisconnectCredential immediately closes all open streams authenticated with credHash.
+func (b *Broker) DisconnectCredential(userID uuid.UUID, credHash string) {
+	if credHash == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if userID != uuid.Nil {
+		b.disconnectFromSetLocked(userID, credHash)
+		return
+	}
+	for uid := range b.subs {
+		b.disconnectFromSetLocked(uid, credHash)
+	}
+}
+
+func (b *Broker) disconnectFromSetLocked(uid uuid.UUID, credHash string) {
+	set := b.subs[uid]
+	for sub := range set {
+		if sub.credHash == credHash {
+			sub.cancel()
+			delete(set, sub)
+			b.total--
+		}
+	}
+	if len(set) == 0 {
+		delete(b.subs, uid)
+	}
+}
+
+// DisconnectUser immediately closes all active streams for userID.
+func (b *Broker) DisconnectUser(userID uuid.UUID) {
+	if userID == uuid.Nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	set := b.subs[userID]
+	for sub := range set {
+		sub.cancel()
+		b.total--
+	}
+	delete(b.subs, userID)
 }
 
 func (b *Broker) Publish(userIDs []uuid.UUID, ev Event) {
@@ -164,9 +258,9 @@ func (b *Broker) Publish(userIDs []uuid.UUID, ev Event) {
 		}
 		seen[uid] = struct{}{}
 
-		for ch := range b.subs[uid] {
+		for sub := range b.subs[uid] {
 			select {
-			case ch <- ev:
+			case sub.ch <- ev:
 			default:
 				// Drop if subscriber buffer is full so slow tabs never stall writes.
 			}

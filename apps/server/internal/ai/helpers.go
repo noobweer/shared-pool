@@ -6,6 +6,13 @@ import (
 	db "github.com/shared-pool/server/internal/db/sqlc"
 )
 
+const (
+	maxTagRunes     = 32
+	maxTitleRunes   = 140
+	maxSummaryRunes = 600
+	maxNoteRunes    = 1000
+)
+
 func estimateCardHeight(it db.Item, cardW float64) float64 {
 	mediaH := 120.0
 	if it.MediaWidth > 0 && it.MediaHeight > 0 {
@@ -42,19 +49,51 @@ func maxFloat(vals []float64) float64 {
 	return m
 }
 
+// sanitizeTag enforces strict lowercase ASCII kebab-case tags (^[a-z0-9][a-z0-9-]{0,31}$)
+// so neither user input nor model output can inject newlines/instructions into prompts.
+func sanitizeTag(raw string) string {
+	s := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
+	var b strings.Builder
+	b.Grow(min(len(s), maxTagRunes))
+	prevDash := false
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case r == '-' || r == '_' || r == ' ':
+			if b.Len() > 0 && !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+		if b.Len() >= maxTagRunes {
+			break
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
+}
+
 func cleanTagList(tags []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(tags))
 	for _, t := range tags {
-		c := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
-		c = strings.ReplaceAll(c, "_", "-")
-		c = strings.ReplaceAll(c, " ", "-")
+		c := sanitizeTag(t)
 		if c != "" && !seen[c] {
 			seen[c] = true
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+func truncateRunes(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:maxLen]))
 }
 
 var genericFillerTags = map[string]bool{

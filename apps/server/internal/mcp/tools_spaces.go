@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
 )
 
 type getSectionInput struct {
@@ -29,15 +27,12 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 		if err != nil {
 			return nil, nil, err
 		}
-		sec, err := resolveSection(ctx, deps.Queries, u.ID, in.Ref)
+		sec, err := deps.PoolSvc.GetSectionByRef(ctx, u.ID, in.Ref)
 		if err != nil {
 			return nil, nil, fmt.Errorf("section %q not found", in.Ref)
 		}
 
-		rows, err := deps.Queries.ListItemsBySectionForUser(ctx, db.ListItemsBySectionForUserParams{
-			SectionID: uuid.NullUUID{UUID: sec.ID, Valid: true},
-			UserID:    u.ID,
-		})
+		rows, err := deps.PoolSvc.ListItemsBySection(ctx, u.ID, sec.ID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -93,7 +88,7 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 		if err != nil {
 			return nil, nil, err
 		}
-		rows, err := deps.Queries.ListSpacesForUser(ctx, u.ID)
+		rows, err := deps.PoolSvc.ListSpaces(ctx, u.ID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -118,11 +113,11 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 		if err != nil {
 			return nil, nil, err
 		}
-		sp, err := resolveSpace(ctx, deps.Queries, u.ID, in.Space)
+		sp, err := deps.PoolSvc.ResolveSpaceByRef(ctx, u.ID, in.Space)
 		if err != nil {
 			return nil, nil, fmt.Errorf("space %q not found", in.Space)
 		}
-		rows, err := deps.Queries.ListSectionsBySpace(ctx, sp.ID)
+		rows, err := deps.PoolSvc.ListSections(ctx, u.ID, sp.ID)
 		if err != nil {
 			return nil, nil, err
 		}

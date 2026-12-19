@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -42,7 +43,7 @@ func (s *Server) registerUploadHandler(mux *http.ServeMux) {
 				spacePtr = &parsed
 			}
 		}
-		spaceID, spaceName, spaceShortID, err := s.resolveWritableSpace(ctx, u.ID, spacePtr)
+		sp, err := s.PoolSvc.ResolveWritableSpace(ctx, u.ID, spacePtr)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]string{"detail": "target space not found"})
 			return
@@ -55,9 +56,9 @@ func (s *Server) registerUploadHandler(mux *http.ServeMux) {
 
 		res, err := s.PoolSvc.IngestImage(ctx, pool.IngestImageInput{
 			UserID:        u.ID,
-			SpaceID:       spaceID,
-			SpaceName:     spaceName,
-			SpaceShortID:  spaceShortID,
+			SpaceID:       sp.ID,
+			SpaceName:     sp.Name,
+			SpaceShortID:  sp.ShortID,
 			Domain:        "upload",
 			Title:         r.FormValue("title"),
 			FallbackTitle: header.Filename,
@@ -68,7 +69,7 @@ func (s *Server) registerUploadHandler(mux *http.ServeMux) {
 		if err != nil {
 			status := http.StatusInternalServerError
 			detail := "failed to save item"
-			if strings.HasPrefix(err.Error(), "invalid image:") {
+			if errors.Is(err, pool.ErrInvalidInput) {
 				status = http.StatusBadRequest
 				detail = "unsupported or invalid image"
 			}

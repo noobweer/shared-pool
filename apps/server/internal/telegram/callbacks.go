@@ -2,19 +2,20 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"strings"
 
 	"github.com/google/uuid"
-	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 func (b *Bot) handleCallbackQuery(ctx context.Context, cb *tgCallbackQuery) {
 	if cb == nil || cb.From == nil || cb.Message == nil || cb.Message.Chat.Type != "private" {
 		return
 	}
-	if b.queries == nil {
+	if b.authSvc == nil || b.poolSvc == nil {
 		b.answerCallback(ctx, cb.ID, "Unavailable")
 		return
 	}
@@ -24,7 +25,7 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cb *tgCallbackQuery) {
 		return
 	}
 
-	user, err := b.queries.GetUserByTelegramID(ctx, &tgID)
+	user, err := b.authSvc.GetUserByTelegramID(ctx, tgID)
 	if err != nil {
 		b.answerCallback(ctx, cb.ID, "Connect your account first with /link")
 		return
@@ -39,33 +40,19 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cb *tgCallbackQuery) {
 }
 
 func (b *Bot) handleDeleteCallback(ctx context.Context, cbID string, chatID, msgID int64, userID uuid.UUID, itemShortID string) {
-	item, err := b.queries.GetItemByShortIDForUser(ctx, db.GetItemByShortIDForUserParams{
-		ShortID: itemShortID,
-		UserID:  userID,
-	})
+	shortID, err := b.poolSvc.DeleteItemByShortID(ctx, userID, itemShortID)
 	if err != nil {
-		b.answerCallback(ctx, cbID, "Already removed")
-		b.editHTML(ctx, chatID, msgID, fmt.Sprintf("Removed · <code>pool:%s</code>", html.EscapeString(itemShortID)), nil)
+		switch {
+		case errors.Is(err, pool.ErrNotFound):
+			b.answerCallback(ctx, cbID, "Already removed")
+			b.editHTML(ctx, chatID, msgID, fmt.Sprintf("Removed · <code>pool:%s</code>", html.EscapeString(itemShortID)), nil)
+		case errors.Is(err, pool.ErrForbidden):
+			b.answerCallback(ctx, cbID, "No permission to remove")
+		default:
+			b.answerCallback(ctx, cbID, "Delete failed")
+		}
 		return
 	}
-	writable, err := b.queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{
-		ID:     item.ID,
-		UserID: userID,
-	})
-	if err != nil {
-		b.answerCallback(ctx, cbID, "No permission to remove")
-		return
-	}
-	if err := b.queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{
-		ID:      writable.ID,
-		SpaceID: writable.SpaceID,
-	}); err != nil {
-		b.answerCallback(ctx, cbID, "Delete failed")
-		return
-	}
-	if b.media != nil {
-		b.media.Delete(writable.MediaPath, writable.ThumbPath)
-	}
-	b.editHTML(ctx, chatID, msgID, fmt.Sprintf("Removed · <code>pool:%s</code>", html.EscapeString(item.ShortID)), nil)
+	b.editHTML(ctx, chatID, msgID, fmt.Sprintf("Removed · <code>pool:%s</code>", html.EscapeString(shortID)), nil)
 	b.answerCallback(ctx, cbID, "Removed")
 }

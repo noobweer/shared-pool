@@ -10,8 +10,7 @@ import (
 	"sync"
 	"time"
 
-	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/media"
+	"github.com/shared-pool/server/internal/auth"
 	"github.com/shared-pool/server/internal/pool"
 )
 
@@ -26,23 +25,21 @@ type Bot struct {
 	token         string
 	apiBase       string
 	publicBaseURL string
-	queries       *db.Queries
+	authSvc       *auth.Service
 	poolSvc       *pool.Service
-	media         *media.Store
 	pollClient    *http.Client
 	apiClient     *http.Client
 	userLimiter   *userRateLimiter
 	linkLimiter   *userRateLimiter
 }
 
-func New(token string, q *db.Queries, poolSvc *pool.Service, m *media.Store) *Bot {
+func New(token string, authSvc *auth.Service, poolSvc *pool.Service) *Bot {
 	pollClient, apiClient := newTelegramHTTPClients()
 	return &Bot{
 		token:       strings.TrimSpace(token),
 		apiBase:     defaultTelegramAPI,
-		queries:     q,
+		authSvc:     authSvc,
 		poolSvc:     poolSvc,
-		media:       m,
 		pollClient:  pollClient,
 		apiClient:   apiClient,
 		userLimiter: newUserRateLimiter(20, time.Minute),

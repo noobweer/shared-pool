@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/pool"
@@ -41,7 +40,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		return
 	}
 
-	user, err := b.queries.GetUserByTelegramID(ctx, &tgID)
+	user, err := b.authSvc.GetUserByTelegramID(ctx, tgID)
 	if err != nil {
 		b.sendHTML(ctx, chatID, 0, "Not connected. Send <code>/link sp_live_...</code> with an API token from Settings.", nil)
 		return
@@ -49,14 +48,14 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 
 	switch cmd {
 	case "/unlink":
-		if err := b.queries.UnlinkTelegramUser(ctx, user.ID); err != nil {
+		if err := b.authSvc.UnlinkTelegram(ctx, user.ID); err != nil {
 			b.sendHTML(ctx, chatID, 0, "Failed to disconnect account. Please try again.", nil)
 			return
 		}
 		b.sendHTML(ctx, chatID, 0, "Disconnected from Shared Pool.", nil)
 		return
 	case "/spaces":
-		spaces, err := b.queries.ListSpacesForUser(ctx, user.ID)
+		spaces, err := b.poolSvc.ListSpaces(ctx, user.ID)
 		if err != nil {
 			b.sendHTML(ctx, chatID, 0, "Could not load spaces.", nil)
 			return
@@ -66,7 +65,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 	}
 
 	tags, spaceCandidates, rawNote := parseMetadata(body)
-	writableSpaces, err := b.queries.ListWritableSpacesForUser(ctx, user.ID)
+	writableSpaces, err := b.poolSvc.ListWritableSpaces(ctx, user.ID)
 	if err != nil || len(writableSpaces) == 0 {
 		b.sendHTML(ctx, chatID, msg.MessageID, "Could not resolve target space.", nil)
 		return
@@ -89,8 +88,8 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 
 func (b *Bot) sendHelpCard(ctx context.Context, chatID, tgID int64) {
 	displayName := ""
-	if b.queries != nil {
-		if u, err := b.queries.GetUserByTelegramID(ctx, &tgID); err == nil {
+	if b.authSvc != nil {
+		if u, err := b.authSvc.GetUserByTelegramID(ctx, tgID); err == nil {
 			displayName = u.DisplayName
 		}
 	}
@@ -114,22 +113,16 @@ func (b *Bot) handleLinkCommand(ctx context.Context, chatID, msgID, tgID int64, 
 		delNote = "<i>Please delete your /link message manually.</i>"
 	}
 
-	hash := auth.HashToken(cmdArgs[0])
-	u, err := b.queries.GetUserByAPITokenHash(ctx, hash)
+	u, err := b.authSvc.LinkTelegramByToken(ctx, cmdArgs[0], tgID)
 	if err != nil {
-		b.sendHTML(ctx, chatID, 0, "Invalid API token.\n"+delNote, nil)
-		return
-	}
-	if err := b.queries.LinkTelegramUser(ctx, db.LinkTelegramUserParams{
-		ID:             u.ID,
-		TelegramUserID: &tgID,
-	}); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch {
+		case errors.Is(err, auth.ErrInvalidCredentials):
+			b.sendHTML(ctx, chatID, 0, "Invalid API token.\n"+delNote, nil)
+		case errors.Is(err, auth.ErrTelegramAlreadyUsed):
 			b.sendHTML(ctx, chatID, 0, "This Telegram account is already linked to another user. Send /unlink first.", nil)
-			return
+		default:
+			b.sendHTML(ctx, chatID, 0, "Failed to link account. Please try again.", nil)
 		}
-		b.sendHTML(ctx, chatID, 0, "Failed to link account. Please try again.", nil)
 		return
 	}
 
@@ -210,7 +203,7 @@ func (b *Bot) handleURLSave(
 		Tags:         tags,
 	})
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "invalid url:") {
+		if errors.Is(err, pool.ErrInvalidInput) {
 			b.sendHTML(ctx, chatID, msg.MessageID, "URL is invalid or blocked.", nil)
 			return
 		}

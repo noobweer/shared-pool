@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/pool"
 )
 
@@ -41,14 +40,14 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		if err != nil {
 			return nil, nil, err
 		}
-		item, spaceName, err := resolveItem(ctx, deps.Queries, u.ID, in.Ref)
+		rec, err := deps.PoolSvc.GetItemByRef(ctx, u.ID, in.Ref)
 		if err != nil {
 			return nil, nil, fmt.Errorf("item %q not found", in.Ref)
 		}
 
-		content := []mcp.Content{&mcp.TextContent{Text: formatItemSummary(item, spaceName)}}
+		content := []mcp.Content{&mcp.TextContent{Text: formatItemSummary(rec.Item, rec.SpaceName)}}
 		if in.IncludeImage == nil || *in.IncludeImage {
-			if img := loadImageContent(deps.Media, item.ThumbPath, item.MediaPath); img != nil {
+			if img := loadImageContent(deps.Media, rec.Item.ThumbPath, rec.Item.MediaPath); img != nil {
 				content = append(content, img)
 			}
 		}
@@ -63,24 +62,10 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		if err != nil {
 			return nil, nil, err
 		}
-		limit := clampLimit(in.Limit, 10, 30)
 
-		params := db.ListItemsParams{
-			UserID:      u.ID,
-			LimitCount:  limit,
-			OffsetCount: 0,
-		}
-		if q := strings.TrimSpace(in.Query); q != "" {
-			params.Query = &q
-		}
-		if k := strings.TrimSpace(in.Kind); k != "" {
-			params.Kind = &k
-		}
-		if t := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.Tag), "#")); t != "" {
-			params.Tag = &t
-		}
+		var spacePtr *uuid.UUID
 		if spName := strings.TrimSpace(in.Space); spName != "" {
-			sp, err := resolveSpace(ctx, deps.Queries, u.ID, spName)
+			sp, err := deps.PoolSvc.ResolveSpaceByRef(ctx, u.ID, spName)
 			if err != nil {
 				return jsonTextResult(map[string]any{
 					"count":   0,
@@ -88,10 +73,18 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 					"note":    fmt.Sprintf("space %q not found", spName),
 				}), nil, nil
 			}
-			params.SpaceID = uuid.NullUUID{UUID: sp.ID, Valid: true}
+			spacePtr = &sp.ID
 		}
 
-		rows, err := deps.Queries.ListItems(ctx, params)
+		rows, err := deps.PoolSvc.ListItems(ctx, pool.ListItemsFilter{
+			UserID:  u.ID,
+			SpaceID: spacePtr,
+			Kind:    in.Kind,
+			Tag:     in.Tag,
+			Query:   in.Query,
+			Limit:   clampLimit(in.Limit, 10, 30),
+			Offset:  0,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -122,18 +115,19 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		if err != nil {
 			return nil, nil, err
 		}
-		spaceID, spaceName, err := resolveWritableDestination(ctx, deps.Queries, u.ID, in.Space)
+		sp, err := deps.PoolSvc.ResolveWritableSpaceByRef(ctx, u.ID, in.Space)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		res, err := deps.PoolSvc.IngestURL(ctx, pool.IngestURLInput{
-			UserID:    u.ID,
-			SpaceID:   spaceID,
-			SpaceName: spaceName,
-			RawURL:    in.URL,
-			UserNote:  in.Note,
-			Tags:      in.Tags,
+			UserID:       u.ID,
+			SpaceID:      sp.ID,
+			SpaceName:    sp.Name,
+			SpaceShortID: sp.ShortID,
+			RawURL:       in.URL,
+			UserNote:     in.Note,
+			Tags:         in.Tags,
 		})
 		if err != nil {
 			return nil, nil, err

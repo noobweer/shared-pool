@@ -76,9 +76,10 @@ FROM api_tokens
 WHERE user_id = $1
 ORDER BY created_at DESC;
 
--- name: DeleteAPIToken :exec
+-- name: DeleteAPIToken :one
 DELETE FROM api_tokens
-WHERE id = $1 AND user_id = $2;
+WHERE id = $1 AND user_id = $2
+RETURNING token_hash;
 
 -- name: GetUserByAPITokenHash :one
 SELECT u.*

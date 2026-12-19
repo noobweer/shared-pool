@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/pool"
 )
 
@@ -36,7 +33,7 @@ type CreateItemInput struct {
 		SpaceID  *uuid.UUID `json:"space_id,omitempty"`
 		Title    string     `json:"title,omitempty"`
 		UserNote string     `json:"user_note,omitempty"`
-		Tags     []string   `json:"tags,omitempty"`
+		Tags     []string   `json:"tags,omitempty" maxItems:"20"`
 		Force    bool       `json:"force,omitempty"`
 	}
 }
@@ -54,7 +51,7 @@ type UpdateItemInput struct {
 		SpaceID      *uuid.UUID `json:"space_id,omitempty"`
 		Title        *string    `json:"title,omitempty"`
 		UserNote     *string    `json:"user_note,omitempty"`
-		Tags         []string   `json:"tags,omitempty"`
+		Tags         []string   `json:"tags,omitempty" maxItems:"20"`
 		CanvasPlaced *bool      `json:"canvas_placed,omitempty"`
 		CanvasX      *float64   `json:"canvas_x,omitempty"`
 		CanvasY      *float64   `json:"canvas_y,omitempty"`
@@ -80,29 +77,22 @@ func (s *Server) registerItems(api huma.API) {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
 
-		params := db.ListItemsParams{
-			UserID:      u.ID,
-			LimitCount:  input.Limit,
-			OffsetCount: input.Offset,
-		}
+		var spacePtr *uuid.UUID
 		if input.SpaceID != "" {
 			if id, err := uuid.Parse(input.SpaceID); err == nil {
-				params.SpaceID = uuid.NullUUID{UUID: id, Valid: true}
+				spacePtr = &id
 			}
 		}
-		if input.Kind != "" {
-			k := input.Kind
-			params.Kind = &k
-		}
-		if input.Tag != "" {
-			t := strings.ToLower(strings.TrimSpace(input.Tag))
-			params.Tag = &t
-		}
-		if q := strings.TrimSpace(input.Query); q != "" {
-			params.Query = &q
-		}
 
-		rows, err := s.Queries.ListItems(ctx, params)
+		rows, err := s.PoolSvc.ListItems(ctx, pool.ListItemsFilter{
+			UserID:  u.ID,
+			SpaceID: spacePtr,
+			Kind:    input.Kind,
+			Tag:     input.Tag,
+			Query:   input.Query,
+			Limit:   input.Limit,
+			Offset:  input.Offset,
+		})
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list items", err)
 		}
@@ -125,16 +115,16 @@ func (s *Server) registerItems(api huma.API) {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
 
-		spaceID, spaceName, spaceShortID, err := s.resolveWritableSpace(ctx, u.ID, input.Body.SpaceID)
+		sp, err := s.PoolSvc.ResolveWritableSpace(ctx, u.ID, input.Body.SpaceID)
 		if err != nil {
-			return nil, err
+			return nil, huma.Error404NotFound("target space not found or read-only")
 		}
 
 		res, err := s.PoolSvc.IngestURL(ctx, pool.IngestURLInput{
 			UserID:       u.ID,
-			SpaceID:      spaceID,
-			SpaceName:    spaceName,
-			SpaceShortID: spaceShortID,
+			SpaceID:      sp.ID,
+			SpaceName:    sp.Name,
+			SpaceShortID: sp.ShortID,
 			RawURL:       input.Body.URL,
 			Title:        input.Body.Title,
 			UserNote:     input.Body.UserNote,
@@ -142,7 +132,7 @@ func (s *Server) registerItems(api huma.API) {
 			Force:        input.Body.Force,
 		})
 		if err != nil {
-			if strings.HasPrefix(err.Error(), "invalid url:") {
+			if errors.Is(err, pool.ErrInvalidInput) {
 				return nil, huma.Error400BadRequest("invalid url", err)
 			}
 			return nil, huma.Error500InternalServerError("create item", err)
@@ -166,26 +156,15 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		ref := strings.TrimPrefix(strings.TrimSpace(input.ID), "pool:")
-		if uid, parseErr := uuid.Parse(ref); parseErr == nil {
-			row, err := s.Queries.GetItemByIDForUser(ctx, db.GetItemByIDForUserParams{ID: uid, UserID: u.ID})
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return nil, huma.Error404NotFound("item not found")
-				}
-				return nil, huma.Error500InternalServerError("get item", err)
-			}
-			out := &ItemOutput{}
-			out.Body.Item = byIDRowToDTO(row)
-			return out, nil
-		}
-
-		row, err := s.Queries.GetItemByShortIDForUser(ctx, db.GetItemByShortIDForUserParams{ShortID: ref, UserID: u.ID})
+		rec, err := s.PoolSvc.GetItemByRef(ctx, u.ID, input.ID)
 		if err != nil {
-			return nil, huma.Error404NotFound("item not found")
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("item not found")
+			}
+			return nil, huma.Error500InternalServerError("get item", err)
 		}
 		out := &ItemOutput{}
-		out.Body.Item = byShortIDRowToDTO(row)
+		out.Body.Item = toItemDTO(rec.Item, rec.SpaceName, rec.SpaceShortID)
 		return out, nil
 	})
 
@@ -199,50 +178,26 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: input.ID, UserID: u.ID})
-		if err != nil {
-			return nil, huma.Error404NotFound("item not found")
-		}
-
-		params := db.UpdateItemParams{
-			ID:           existing.ID,
+		rec, err := s.PoolSvc.UpdateItem(ctx, pool.UpdateItemInput{
+			UserID:       u.ID,
+			ItemID:       input.ID,
+			SpaceID:      input.Body.SpaceID,
 			Title:        input.Body.Title,
 			UserNote:     input.Body.UserNote,
+			Tags:         input.Body.Tags,
 			CanvasPlaced: input.Body.CanvasPlaced,
 			CanvasX:      input.Body.CanvasX,
 			CanvasY:      input.Body.CanvasY,
 			CanvasW:      input.Body.CanvasW,
-		}
-		spaceName := existing.SpaceName
-		spaceShortID := existing.SpaceShortID
-		if input.Body.SpaceID != nil {
-			sp, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: *input.Body.SpaceID, UserID: u.ID})
-			if err != nil {
-				return nil, huma.Error404NotFound("target space not found or read-only")
-			}
-			params.SpaceID = uuid.NullUUID{UUID: sp.ID, Valid: true}
-			spaceName = sp.Name
-			spaceShortID = sp.ShortID
-		}
-		if input.Body.Tags != nil {
-			params.Tags = pool.NormalizeTags(input.Body.Tags)
-		}
-
-		updated, err := s.Queries.UpdateItem(ctx, params)
+		})
 		if err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound(err.Error())
+			}
 			return nil, huma.Error500InternalServerError("update item", err)
 		}
-		ev := events.Event{Topic: events.TopicItemsChanged, SpaceID: updated.SpaceID.String(), ItemID: updated.ID.String()}
-		s.publishSpaceEvent(ctx, updated.SpaceID, u.ID, ev)
-		if updated.SpaceID != existing.SpaceID {
-			s.publishSpaceEvent(ctx, existing.SpaceID, u.ID, events.Event{
-				Topic:   events.TopicItemsChanged,
-				SpaceID: existing.SpaceID.String(),
-				ItemID:  updated.ID.String(),
-			})
-		}
 		out := &ItemOutput{}
-		out.Body.Item = toItemDTO(updated, spaceName, spaceShortID)
+		out.Body.Item = toItemDTO(rec.Item, rec.SpaceName, rec.SpaceShortID)
 		return out, nil
 	})
 
@@ -258,19 +213,12 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: input.ID, UserID: u.ID})
-		if err != nil {
-			return nil, huma.Error404NotFound("item not found")
-		}
-		if err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{ID: existing.ID, SpaceID: existing.SpaceID}); err != nil {
+		if err := s.PoolSvc.DeleteItem(ctx, u.ID, input.ID); err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("item not found")
+			}
 			return nil, huma.Error500InternalServerError("delete item", err)
 		}
-		s.Media.Delete(existing.MediaPath, existing.ThumbPath)
-		s.publishSpaceEvent(ctx, existing.SpaceID, u.ID, events.Event{
-			Topic:   events.TopicItemsChanged,
-			SpaceID: existing.SpaceID.String(),
-			ItemID:  existing.ID.String(),
-		})
 		return &struct{}{}, nil
 	})
 
@@ -286,13 +234,13 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		params := db.ListTagsForUserParams{UserID: u.ID}
+		var spacePtr *uuid.UUID
 		if input.SpaceID != "" {
 			if id, err := uuid.Parse(input.SpaceID); err == nil {
-				params.SpaceID = uuid.NullUUID{UUID: id, Valid: true}
+				spacePtr = &id
 			}
 		}
-		rows, err := s.Queries.ListTagsForUser(ctx, params)
+		rows, err := s.PoolSvc.ListTags(ctx, u.ID, spacePtr)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("list tags", err)
 		}
@@ -306,32 +254,6 @@ func (s *Server) registerItems(api huma.API) {
 }
 
 func listRowToDTO(r db.ListItemsRow) ItemDTO {
-	return toItemDTO(db.Item{
-		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
-		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,
-		Domain: r.Domain, Title: r.Title, AiSummary: r.AiSummary, UserNote: r.UserNote,
-		UserNoteEn: r.UserNoteEn, Tags: r.Tags, MediaPath: r.MediaPath, ThumbPath: r.ThumbPath,
-		MediaWidth: r.MediaWidth, MediaHeight: r.MediaHeight, CanvasPlaced: r.CanvasPlaced,
-		CanvasX: r.CanvasX, CanvasY: r.CanvasY, CanvasW: r.CanvasW,
-		EnrichmentStatus: r.EnrichmentStatus, RawMeta: r.RawMeta,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}, r.SpaceName, r.SpaceShortID)
-}
-
-func byIDRowToDTO(r db.GetItemByIDForUserRow) ItemDTO {
-	return toItemDTO(db.Item{
-		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
-		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,
-		Domain: r.Domain, Title: r.Title, AiSummary: r.AiSummary, UserNote: r.UserNote,
-		UserNoteEn: r.UserNoteEn, Tags: r.Tags, MediaPath: r.MediaPath, ThumbPath: r.ThumbPath,
-		MediaWidth: r.MediaWidth, MediaHeight: r.MediaHeight, CanvasPlaced: r.CanvasPlaced,
-		CanvasX: r.CanvasX, CanvasY: r.CanvasY, CanvasW: r.CanvasW,
-		EnrichmentStatus: r.EnrichmentStatus, RawMeta: r.RawMeta,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}, r.SpaceName, r.SpaceShortID)
-}
-
-func byShortIDRowToDTO(r db.GetItemByShortIDForUserRow) ItemDTO {
 	return toItemDTO(db.Item{
 		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
 		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,

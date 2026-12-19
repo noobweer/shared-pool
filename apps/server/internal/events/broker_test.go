@@ -17,23 +17,23 @@ func TestBrokerPublishesOnlyToTargetUsersAndDeduplicates(t *testing.T) {
 	u1 := uuid.New()
 	u2 := uuid.New()
 
-	ch1, unsub1, err := b.Subscribe(u1)
+	sub1, err := b.Subscribe(u1, "sess-1")
 	if err != nil {
 		t.Fatalf("subscribe u1: %v", err)
 	}
-	defer unsub1()
+	defer sub1.Unsubscribe()
 
-	ch2, unsub2, err := b.Subscribe(u2)
+	sub2, err := b.Subscribe(u2, "sess-2")
 	if err != nil {
 		t.Fatalf("subscribe u2: %v", err)
 	}
-	defer unsub2()
+	defer sub2.Unsubscribe()
 
 	want := Event{Topic: TopicItemsChanged, SpaceID: "sp-1", ItemID: "it-1"}
 	b.Publish([]uuid.UUID{u1, u1}, want)
 
 	select {
-	case got := <-ch1:
+	case got := <-sub1.Events:
 		if got != want {
 			t.Fatalf("got %+v, want %+v", got, want)
 		}
@@ -41,16 +41,14 @@ func TestBrokerPublishesOnlyToTargetUsersAndDeduplicates(t *testing.T) {
 		t.Fatal("timed out waiting for u1 event")
 	}
 
-	// Ensure duplicate userID in Publish only delivered once.
 	select {
-	case extra := <-ch1:
+	case extra := <-sub1.Events:
 		t.Fatalf("unexpected duplicate event for u1: %+v", extra)
 	default:
 	}
 
-	// Ensure u2 received nothing.
 	select {
-	case leaked := <-ch2:
+	case leaked := <-sub2.Events:
 		t.Fatalf("unexpected cross-user event for u2: %+v", leaked)
 	default:
 	}
@@ -61,20 +59,19 @@ func TestBrokerNonBlockingOnFullBufferAndConnectionLimit(t *testing.T) {
 	defer b.Close()
 
 	uid := uuid.New()
-	unsubs := make([]func(), 0, maxSubscribersPerUser)
+	subs := make([]*Subscription, 0, maxSubscribersPerUser)
 	for i := 0; i < maxSubscribersPerUser; i++ {
-		_, unsub, err := b.Subscribe(uid)
+		sub, err := b.Subscribe(uid, "sess-a")
 		if err != nil {
 			t.Fatalf("subscribe #%d failed: %v", i, err)
 		}
-		unsubs = append(unsubs, unsub)
+		subs = append(subs, sub)
 	}
 
-	if _, _, err := b.Subscribe(uid); !errors.Is(err, ErrTooManyConnections) {
+	if _, err := b.Subscribe(uid, "sess-a"); !errors.Is(err, ErrTooManyConnections) {
 		t.Fatalf("expected ErrTooManyConnections, got %v", err)
 	}
 
-	// Overfill subscriber buffers concurrently to verify Publish never deadlocks.
 	var wg sync.WaitGroup
 	for g := 0; g < 4; g++ {
 		wg.Add(1)
@@ -87,16 +84,54 @@ func TestBrokerNonBlockingOnFullBufferAndConnectionLimit(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Unsubscribing frees a slot.
-	unsubs[0]()
-	unsubs[0]() // idempotent
-	_, unsubNew, err := b.Subscribe(uid)
+	subs[0].Unsubscribe()
+	subs[0].Unsubscribe() // idempotent
+	subNew, err := b.Subscribe(uid, "sess-a")
 	if err != nil {
 		t.Fatalf("expected subscribe after unsubscribe to succeed, got %v", err)
 	}
-	defer unsubNew()
-	for _, fn := range unsubs[1:] {
-		fn()
+	defer subNew.Unsubscribe()
+	for _, s := range subs[1:] {
+		s.Unsubscribe()
+	}
+}
+
+func TestBrokerDisconnectCredentialClosesOnlyMatchingStreams(t *testing.T) {
+	b := NewBroker()
+	defer b.Close()
+
+	uid := uuid.New()
+	subA, err := b.Subscribe(uid, "hash-a")
+	if err != nil {
+		t.Fatalf("subscribe A: %v", err)
+	}
+	defer subA.Unsubscribe()
+
+	subB, err := b.Subscribe(uid, "hash-b")
+	if err != nil {
+		t.Fatalf("subscribe B: %v", err)
+	}
+	defer subB.Unsubscribe()
+
+	b.DisconnectCredential(uid, "hash-a")
+
+	select {
+	case <-subA.Done:
+	default:
+		t.Fatal("expected subA.Done to be closed")
+	}
+
+	select {
+	case <-subB.Done:
+		t.Fatal("expected subB to stay open when only hash-a was revoked")
+	default:
+	}
+
+	b.DisconnectUser(uid)
+	select {
+	case <-subB.Done:
+	default:
+		t.Fatal("expected subB.Done to be closed after DisconnectUser")
 	}
 }
 
@@ -111,7 +146,7 @@ func TestBrokerCloseSignalsDoneAndRejectsNewSubscriptions(t *testing.T) {
 		t.Fatal("expected Done channel to be closed")
 	}
 
-	if _, _, err := b.Subscribe(uuid.New()); !errors.Is(err, ErrBrokerClosed) {
+	if _, err := b.Subscribe(uuid.New(), ""); !errors.Is(err, ErrBrokerClosed) {
 		t.Fatalf("expected ErrBrokerClosed, got %v", err)
 	}
 }
@@ -133,16 +168,16 @@ func TestPublishToSpaceResolvesAudienceAndFallsBack(t *testing.T) {
 	member := uuid.New()
 	spaceID := uuid.New()
 
-	chOwner, u1, _ := b.Subscribe(owner)
-	defer u1()
-	chMember, u2, _ := b.Subscribe(member)
-	defer u2()
+	subOwner, _ := b.Subscribe(owner, "")
+	defer subOwner.Unsubscribe()
+	subMember, _ := b.Subscribe(member, "")
+	defer subMember.Unsubscribe()
 
 	PublishToSpace(context.Background(), stubAudienceResolver{ids: []uuid.UUID{owner, member}}, b, spaceID, owner, Event{
 		Topic: TopicItemsChanged,
 	})
 
-	for name, ch := range map[string]<-chan Event{"owner": chOwner, "member": chMember} {
+	for name, ch := range map[string]<-chan Event{"owner": subOwner.Events, "member": subMember.Events} {
 		select {
 		case ev := <-ch:
 			if ev.SpaceID != spaceID.String() {
@@ -153,12 +188,11 @@ func TestPublishToSpaceResolvesAudienceAndFallsBack(t *testing.T) {
 		}
 	}
 
-	// Fallback when space is already deleted (empty audience).
 	PublishToSpace(context.Background(), stubAudienceResolver{ids: nil}, b, spaceID, owner, Event{
 		Topic: TopicSpacesChanged,
 	})
 	select {
-	case ev := <-chOwner:
+	case ev := <-subOwner.Events:
 		if ev.Topic != TopicSpacesChanged {
 			t.Fatalf("got topic %q, want %q", ev.Topic, TopicSpacesChanged)
 		}

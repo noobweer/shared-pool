@@ -3,30 +3,22 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/shared-pool/server/internal/ai"
-	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/auth"
 	"github.com/shared-pool/server/internal/events"
-	"github.com/shared-pool/server/internal/extract"
-	"github.com/shared-pool/server/internal/media"
 	"github.com/shared-pool/server/internal/pool"
 )
 
+// Server is the thin HTTP/Huma delivery layer. All persistence, transactions,
+// media lifecycle, and event fan-out live in AuthSvc and PoolSvc.
 type Server struct {
-	Pool          *pgxpool.Pool
-	Queries       *db.Queries
-	Extractor     *extract.Extractor
-	Media         *media.Store
-	AI            *ai.Service
+	AuthSvc       *auth.Service
 	PoolSvc       *pool.Service
 	Events        *events.Broker
+	PublicBaseURL string
 	SecureCookies bool
 }
 
@@ -62,10 +54,8 @@ func (s *Server) registerHealth(api huma.API) {
 		Path:        "/api/v1/health",
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, _ *struct{}) (*HealthOutput, error) {
-		if s.Pool != nil {
-			pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			if err := s.Pool.Ping(pingCtx); err != nil {
+		if s.PoolSvc != nil {
+			if err := s.PoolSvc.Ping(ctx); err != nil {
 				return nil, huma.Error503ServiceUnavailable("database unavailable", err)
 			}
 		}
@@ -73,11 +63,6 @@ func (s *Server) registerHealth(api huma.API) {
 		out.Body.Status = "ok"
 		return out, nil
 	})
-}
-
-func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

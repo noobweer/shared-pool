@@ -135,6 +135,22 @@ func mediaHandler(queries *dbqueries.Queries, mediaStore *media.Store) http.Hand
 	})
 }
 
+func withHTTPDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// SSE manages per-frame write deadlines inside handleEventsStream.
+		if r.URL.Path != "/api/v1/events" {
+			rc := http.NewResponseController(w)
+			deadline := 30 * time.Second
+			if r.URL.Path == "/api/v1/items/upload" || strings.HasPrefix(r.URL.Path, "/mcp") || strings.Contains(r.URL.Path, "/ai/") || strings.Contains(r.URL.Path, "/auto-organize") {
+				deadline = 90 * time.Second
+			}
+			_ = rc.SetReadDeadline(time.Now().Add(deadline))
+			_ = rc.SetWriteDeadline(time.Now().Add(deadline))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func withAuthRateLimit(limiter *auth.IPRateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/register" || r.URL.Path == "/api/v1/auth/setup") {
