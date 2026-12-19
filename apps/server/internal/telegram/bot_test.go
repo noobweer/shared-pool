@@ -112,7 +112,7 @@ func TestFormatSavedCardAndKeyboard(t *testing.T) {
 	// Localhost public URL must NOT emit an invalid inline URL button
 	bLocal := New("tok", nil, nil, nil, nil)
 	bLocal.SetPublicBaseURL("http://localhost:5173")
-	kbLocal := bLocal.buildItemKeyboard("abc123", id1, spaces)
+	kbLocal := buildItemKeyboard("abc123", id1, spaces, bLocal.itemWebURL("abc123"))
 	if len(kbLocal.InlineKeyboard) != 2 {
 		t.Fatalf("expected 2 keyboard rows, got %d", len(kbLocal.InlineKeyboard))
 	}
@@ -126,9 +126,23 @@ func TestFormatSavedCardAndKeyboard(t *testing.T) {
 	// HTTPS public URL includes "Open in Pool" button alongside Delete
 	bProd := New("tok", nil, nil, nil, nil)
 	bProd.SetPublicBaseURL("https://pool.example.com/")
-	kbProd := bProd.buildItemKeyboard("abc123", id1, spaces)
+	kbProd := buildItemKeyboard("abc123", id1, spaces, bProd.itemWebURL("abc123"))
 	if len(kbProd.InlineKeyboard[1]) != 2 || kbProd.InlineKeyboard[1][0].URL != "https://pool.example.com/?item=abc123" {
 		t.Fatalf("expected HTTPS Open button + Delete, got %+v", kbProd.InlineKeyboard[1])
+	}
+}
+
+func TestUserRateLimiterMultiUserIsolation(t *testing.T) {
+	lim := newUserRateLimiter(2, 60_000_000_000)
+	if !lim.Allow(1001) || !lim.Allow(1001) {
+		t.Fatalf("user 1001 should be allowed twice")
+	}
+	if lim.Allow(1001) {
+		t.Fatalf("user 1001 should be throttled on 3rd call")
+	}
+	// Another user (e.g. among 20 concurrent users) must remain completely unaffected!
+	if !lim.Allow(1002) {
+		t.Fatalf("user 1002 should NOT be throttled by user 1001")
 	}
 }
 

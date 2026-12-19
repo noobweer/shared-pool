@@ -1,0 +1,161 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/shared-pool/server/internal/auth"
+	dbqueries "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/media"
+)
+
+func runSessionPruner(ctx context.Context, queries *dbqueries.Queries) {
+	ticker := time.NewTicker(1 * time.Hour)
+	defer ticker.Stop()
+	_ = queries.DeleteExpiredSessions(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_ = queries.DeleteExpiredSessions(ctx)
+		}
+	}
+}
+
+// mediaHandler serves stored media strictly to authenticated users with read access to the owning space.
+func mediaHandler(queries *dbqueries.Queries, mediaStore *media.Store) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, err := auth.RequireUser(r.Context())
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"detail":"authentication required"}`))
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, "/media/")
+		if rel == "" || strings.HasSuffix(rel, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		allowed, err := queries.CanUserAccessMediaPath(r.Context(), dbqueries.CanUserAccessMediaPathParams{
+			UserID:    u.ID,
+			MediaPath: rel,
+		})
+		if err != nil || !allowed {
+			http.NotFound(w, r)
+			return
+		}
+		abs, err := mediaStore.SafeAbsPath(rel)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		info, err := os.Stat(abs)
+		if err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		http.ServeFile(w, r, abs)
+	})
+}
+
+func withAuthRateLimit(limiter *auth.IPRateLimiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/register" || r.URL.Path == "/api/v1/auth/setup") {
+			if !limiter.Allow(r) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"detail":"too many authentication attempts, try again shortly"}`))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func withSessionCSRFGuard(allowedOrigin string, next http.Handler) http.Handler {
+	normalized := strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
+	isHTTPSProd := strings.HasPrefix(strings.ToLower(normalized), "https://")
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if auth.SourceFromContext(r.Context()) == auth.SourceSession {
+				origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+				secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+				if origin != "" {
+					isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
+					if origin != normalized && !isLocalDev {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte(`{"detail":"cross-origin cookie write blocked"}`))
+						return
+					}
+				} else if secFetch == "cross-site" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"detail":"cross-site cookie write blocked"}`))
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func withCORS(allowedOrigin string, next http.Handler) http.Handler {
+	normalized := strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
+	isHTTPSProd := strings.HasPrefix(strings.ToLower(normalized), "https://")
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			w.Header().Add("Vary", "Origin")
+			isExtension := strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "moz-extension://")
+			isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
+
+			if origin == normalized || isLocalDev {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+			} else if isExtension {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+			}
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func spaHandler(distDir string) http.Handler {
+	fs := http.FileServer(http.Dir(distDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/media/") || strings.HasPrefix(r.URL.Path, "/mcp") {
+			http.NotFound(w, r)
+			return
+		}
+		p := filepath.Join(distDir, filepath.Clean(r.URL.Path))
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			if strings.HasPrefix(r.URL.Path, "/assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			fs.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
+	})
+}

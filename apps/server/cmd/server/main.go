@@ -31,22 +31,7 @@ func main() {
 	flag.Parse()
 
 	if *exportOpenAPI != "" {
-		mux := http.NewServeMux()
-		humaAPI := api.NewHumaAPI(mux, &api.Server{})
-		b, err := json.MarshalIndent(humaAPI.OpenAPI(), "", "  ")
-		if err != nil {
-			slog.Error("marshal openapi", "err", err)
-			os.Exit(1)
-		}
-		if err := os.MkdirAll(filepath.Dir(*exportOpenAPI), 0o755); err != nil {
-			slog.Error("mkdir openapi dir", "err", err)
-			os.Exit(1)
-		}
-		if err := os.WriteFile(*exportOpenAPI, b, 0o644); err != nil {
-			slog.Error("write openapi", "err", err)
-			os.Exit(1)
-		}
-		slog.Info("exported openapi schema", "path", *exportOpenAPI)
+		exportOpenAPISchema(*exportOpenAPI)
 		return
 	}
 
@@ -100,7 +85,6 @@ func main() {
 	mux := http.NewServeMux()
 	api.NewHumaAPI(mux, srv)
 
-	// Mount native MCP server (Streamable HTTP with Bearer API token auth).
 	mcpHandler := poolmcp.NewHTTPHandler(poolmcp.Deps{
 		Queries:   queries,
 		Extractor: srv.Extractor,
@@ -109,51 +93,13 @@ func main() {
 	})
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
+	mux.Handle("GET /media/", mediaHandler(queries, mediaStore))
 
-	// Auth-gated media serving: prevents unauthenticated access and cross-tenant enumeration.
-	mux.Handle("GET /media/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, err := auth.RequireUser(r.Context())
-		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"detail":"authentication required"}`))
-			return
-		}
-		rel := strings.TrimPrefix(r.URL.Path, "/media/")
-		if rel == "" || strings.HasSuffix(rel, "/") {
-			http.NotFound(w, r)
-			return
-		}
-		allowed, err := queries.CanUserAccessMediaPath(r.Context(), dbqueries.CanUserAccessMediaPathParams{
-			UserID:    u.ID,
-			MediaPath: rel,
-		})
-		if err != nil || !allowed {
-			http.NotFound(w, r)
-			return
-		}
-		abs, err := mediaStore.SafeAbsPath(rel)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		info, err := os.Stat(abs)
-		if err != nil || info.IsDir() {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-		http.ServeFile(w, r, abs)
-	}))
-
-	// Optional built Vue SPA fallback (when running single-binary mode without Caddy).
 	if cfg.WebDistDir != "" {
 		mux.Handle("/", spaHandler(cfg.WebDistDir))
 	}
 
 	authLimiter := auth.NewIPRateLimiter(20, 10)
-	// Rate-limit auth endpoints BEFORE hitting DB in auth.Middleware; enforce CSRF Origin on cookie writes.
 	csrfGuardedMux := withSessionCSRFGuard(cfg.PublicBaseURL, mux)
 	handler := withCORS(cfg.PublicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux)))
 
@@ -180,110 +126,21 @@ func main() {
 	wg.Wait()
 }
 
-func runSessionPruner(ctx context.Context, queries *dbqueries.Queries) {
-	ticker := time.NewTicker(1 * time.Hour)
-	defer ticker.Stop()
-	_ = queries.DeleteExpiredSessions(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			_ = queries.DeleteExpiredSessions(ctx)
-		}
+func exportOpenAPISchema(path string) {
+	mux := http.NewServeMux()
+	humaAPI := api.NewHumaAPI(mux, &api.Server{})
+	b, err := json.MarshalIndent(humaAPI.OpenAPI(), "", "  ")
+	if err != nil {
+		slog.Error("marshal openapi", "err", err)
+		os.Exit(1)
 	}
-}
-
-func withAuthRateLimit(limiter *auth.IPRateLimiter, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/auth/login" || r.URL.Path == "/api/v1/auth/register" || r.URL.Path == "/api/v1/auth/setup") {
-			if !limiter.Allow(r) {
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", "60")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"detail":"too many authentication attempts, try again shortly"}`))
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func withSessionCSRFGuard(allowedOrigin string, next http.Handler) http.Handler {
-	normalized := strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
-	isHTTPSProd := strings.HasPrefix(strings.ToLower(normalized), "https://")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-			if auth.SourceFromContext(r.Context()) == auth.SourceSession {
-				origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
-				secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
-				if origin != "" {
-					isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
-					if origin != normalized && !isLocalDev {
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusForbidden)
-						_, _ = w.Write([]byte(`{"detail":"cross-origin cookie write blocked"}`))
-						return
-					}
-				} else if secFetch == "cross-site" {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = w.Write([]byte(`{"detail":"cross-site cookie write blocked"}`))
-					return
-				}
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func withCORS(allowedOrigin string, next http.Handler) http.Handler {
-	normalized := strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
-	isHTTPSProd := strings.HasPrefix(strings.ToLower(normalized), "https://")
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" {
-			w.Header().Add("Vary", "Origin")
-			isExtension := strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "moz-extension://")
-			isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
-
-			if origin == normalized || isLocalDev {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Access-Control-Allow-Credentials", "true")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-			} else if isExtension {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-			}
-		}
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func spaHandler(distDir string) http.Handler {
-	fs := http.FileServer(http.Dir(distDir))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/media/") || strings.HasPrefix(r.URL.Path, "/mcp") {
-			http.NotFound(w, r)
-			return
-		}
-		p := filepath.Join(distDir, filepath.Clean(r.URL.Path))
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			if strings.HasPrefix(r.URL.Path, "/assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			}
-			fs.ServeHTTP(w, r)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFile(w, r, filepath.Join(distDir, "index.html"))
-	})
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		slog.Error("mkdir openapi dir", "err", err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		slog.Error("write openapi", "err", err)
+		os.Exit(1)
+	}
+	slog.Info("exported openapi schema", "path", path)
 }

@@ -40,6 +40,51 @@ type SpaceDTO struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
+func toSpaceDTO(sp db.Space) SpaceDTO {
+	return SpaceDTO{
+		ID:         sp.ID,
+		ShortID:    sp.ShortID,
+		Name:       sp.Name,
+		Icon:       sp.Icon,
+		IsInbox:    sp.IsInbox,
+		Visibility: sp.Visibility,
+		SortOrder:  sp.SortOrder,
+		CreatedAt:  sp.CreatedAt,
+	}
+}
+
+type SectionDTO struct {
+	ID        uuid.UUID `json:"id"`
+	ShortID   string    `json:"short_id"`
+	RefTag    string    `json:"ref_tag"`
+	SpaceID   uuid.UUID `json:"space_id"`
+	Title     string    `json:"title"`
+	X         float64   `json:"x"`
+	Y         float64   `json:"y"`
+	Width     float64   `json:"width"`
+	Height    float64   `json:"height"`
+	Color     string    `json:"color"`
+	ZIndex    int32     `json:"z_index"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func toSectionDTO(sec db.Section) SectionDTO {
+	return SectionDTO{
+		ID:        sec.ID,
+		ShortID:   sec.ShortID,
+		RefTag:    "pool:" + sec.ShortID,
+		SpaceID:   sec.SpaceID,
+		Title:     sec.Title,
+		X:         sec.X,
+		Y:         sec.Y,
+		Width:     sec.Width,
+		Height:    sec.Height,
+		Color:     sec.Color,
+		ZIndex:    sec.ZIndex,
+		CreatedAt: sec.CreatedAt,
+	}
+}
+
 type ItemDTO struct {
 	ID               uuid.UUID  `json:"id"`
 	ShortID          string     `json:"short_id"`
