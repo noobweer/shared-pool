@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { User } from '@shared-pool/api-client'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { computed, ref } from 'vue'
 import AuthShowcase from '@/components/auth/AuthShowcase.vue'
 import BrandLogo from '@/components/ui/BrandLogo.vue'
@@ -35,6 +36,7 @@ const displayName = ref('')
 const inviteCode = ref(initialInvite)
 const loading = ref(false)
 const error = ref('')
+const contactOpen = ref(false)
 
 const heading = computed(() => {
   if (mode.value === 'setup') return 'Initialize Shared Pool'
@@ -305,14 +307,77 @@ function toggleMode() {
             <span>GitHub</span>
           </a>
           <span aria-hidden="true">·</span>
-          <a
-            href="https://t.me/noobweer"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="transition-colors hover:text-[var(--fg-primary)]"
-          >
-            Need access? Contact @noobweer
-          </a>
+
+          <PopoverRoot v-model:open="contactOpen">
+            <PopoverTrigger as-child>
+              <button
+                type="button"
+                class="cursor-pointer transition-colors hover:text-[var(--fg-primary)]"
+              >
+                Need access? Contact
+              </button>
+            </PopoverTrigger>
+
+            <PopoverPortal>
+              <PopoverContent
+                side="top"
+                align="start"
+                :side-offset="8"
+                class="sp-overlay sp-pop-content z-[var(--z-popover)] w-56 rounded-2xl p-1.5"
+              >
+                <div class="px-2.5 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
+                  Request an invite
+                </div>
+                <div class="space-y-0.5">
+                  <a
+                    href="https://t.me/noobweer"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="pressable flex h-9 items-center justify-between rounded-xl px-2.5 text-[13px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                    @click="contactOpen = false"
+                  >
+                    <span class="flex items-center gap-2">
+                      <svg
+                        class="size-3.5 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M21.94 4.33a1.2 1.2 0 0 0-1.26-.17L2.86 11.46a1.1 1.1 0 0 0 .08 2.06l4.46 1.54 1.72 5.36a1 1 0 0 0 1.66.41l2.58-2.48 4.44 3.26a1.2 1.2 0 0 0 1.88-.72l2.63-15.2a1.2 1.2 0 0 0-.37-1.36Zm-4.2 3.84-7.4 6.68-.3 3.1-1.15-3.6 8.85-6.18Z"
+                        />
+                      </svg>
+                      <span>Telegram</span>
+                    </span>
+                    <span class="font-mono text-[11px] text-[var(--fg-muted)]">@noobweer</span>
+                  </a>
+
+                  <a
+                    href="https://x.com/noobweer"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="pressable flex h-9 items-center justify-between rounded-xl px-2.5 text-[13px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                    @click="contactOpen = false"
+                  >
+                    <span class="flex items-center gap-2">
+                      <svg
+                        class="size-3.5 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231 5.45-6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77Z"
+                        />
+                      </svg>
+                      <span>X (Twitter)</span>
+                    </span>
+                    <span class="font-mono text-[11px] text-[var(--fg-muted)]">@noobweer</span>
+                  </a>
+                </div>
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
         </div>
       </footer>
     </div>
