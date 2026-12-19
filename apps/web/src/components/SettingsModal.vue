@@ -16,7 +16,7 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
 import { useTheme, type ThemePreference } from '@/composables/useTheme'
@@ -58,6 +58,7 @@ const tokenToRevoke = ref<APIToken | null>(null)
 const revoking = ref(false)
 const editingName = ref(false)
 const nameDraft = ref('')
+const nameInputRef = ref<HTMLInputElement | null>(null)
 const savingName = ref(false)
 const deletingInviteCode = ref<string | null>(null)
 
@@ -86,6 +87,10 @@ watch(
 function startEditName() {
   nameDraft.value = props.user.display_name
   editingName.value = true
+  nextTick(() => {
+    nameInputRef.value?.focus()
+    nameInputRef.value?.select()
+  })
 }
 
 async function saveDisplayName() {
@@ -458,7 +463,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
 
           <!-- Friend Invites (Owner only) -->
           <section v-if="user.role === 'owner'">
-            <div class="mb-1.5 flex items-center justify-between">
+            <div class="mb-2 flex items-center justify-between">
               <h3 class="text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]">
                 Friend Invites
               </h3>
@@ -470,9 +475,6 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                 Generate link
               </button>
             </div>
-            <p class="mb-2 text-[11.5px] text-[var(--fg-muted)]">
-              Share an invite link so a friend can create an account.
-            </p>
             <div v-if="invites.length > 0" class="space-y-1">
               <div
                 v-for="inv in invites.slice(0, 8)"
@@ -516,28 +518,29 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
             <div class="min-w-0 flex-1 text-[12px]">
               <form
                 v-if="editingName"
-                class="flex items-center gap-1.5"
+                class="flex h-8 items-center gap-1.5"
                 @submit.prevent="saveDisplayName"
               >
                 <label for="settings-display-name" class="sr-only">Display name</label>
                 <input
                   id="settings-display-name"
+                  ref="nameInputRef"
                   v-model="nameDraft"
                   type="text"
                   maxlength="64"
                   required
-                  class="sp-field h-7 min-w-0 flex-1 rounded-lg px-2 text-[12.5px] font-medium"
+                  class="sp-field h-8 min-w-0 flex-1 rounded-lg px-2.5 text-[12.5px] font-medium"
                   @keydown.esc.stop="editingName = false"
                 />
                 <button
                   type="submit"
                   :disabled="savingName || !nameDraft.trim()"
-                  class="pressable sp-active-pill h-7 shrink-0 cursor-pointer rounded-lg px-2.5 text-[11.5px] font-medium disabled:opacity-50"
+                  class="pressable sp-active-pill h-8 shrink-0 cursor-pointer rounded-lg px-2.5 text-[12px] font-medium disabled:opacity-50"
                 >
                   {{ savingName ? '…' : 'Save' }}
                 </button>
               </form>
-              <div v-else class="flex items-center gap-1">
+              <div v-else class="flex h-8 items-center gap-1">
                 <span class="truncate font-medium">{{ user.display_name }}</span>
                 <IconButton label="Rename account" size="sm" @click="startEditName">
                   <SolarPenLinear aria-hidden="true" class="size-3.5" />
