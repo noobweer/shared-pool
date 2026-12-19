@@ -35,6 +35,20 @@ const dragOverActive = ref(false)
 let dragDepth = 0
 let internalDrag = false
 
+function consumeItemDeepLink() {
+  const params = new URLSearchParams(window.location.search)
+  const itemRef = params.get('item')?.trim()
+  if (!itemRef) return
+  app.openItem(itemRef.replace(/^pool:/, ''))
+  params.delete('item')
+  const qs = params.toString()
+  window.history.replaceState(
+    {},
+    '',
+    qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
+  )
+}
+
 async function bootApp() {
   booting.value = true
   bootError.value = false
@@ -49,6 +63,7 @@ async function bootApp() {
     }
     initialized.value = statusRes.data?.initialized ?? true
     currentUser.value = meRes.data?.user ?? null
+    if (currentUser.value) consumeItemDeepLink()
   } catch {
     bootError.value = true
   } finally {
@@ -167,8 +182,10 @@ function clearLibraryFilters() {
 const localSelectedItem = computed(() => {
   if (!app.selectedItemId) return null
   return (
-    items.value.find((i) => i.id === app.selectedItemId) ??
-    canvasItems.value.find((i) => i.id === app.selectedItemId) ??
+    items.value.find((i) => i.id === app.selectedItemId || i.short_id === app.selectedItemId) ??
+    canvasItems.value.find(
+      (i) => i.id === app.selectedItemId || i.short_id === app.selectedItemId,
+    ) ??
     null
   )
 })
@@ -207,6 +224,7 @@ function onAuthenticated(user: User) {
   currentUser.value = user
   initialized.value = true
   invalidateLibrary()
+  consumeItemDeepLink()
 }
 
 function onSpaceCreated(space: Space) {
