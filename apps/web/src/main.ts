@@ -13,7 +13,7 @@ app.use(VueQueryPlugin, {
     defaultOptions: {
       queries: {
         staleTime: 15_000,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: true,
       },
     },
   }),

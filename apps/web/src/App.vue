@@ -18,6 +18,7 @@ import QuickAddModal from '@/components/QuickAddModal.vue'
 import SettingsModal from '@/components/SettingsModal.vue'
 import SpaceCanvas from '@/components/SpaceCanvas.vue'
 import TopChrome from '@/components/TopChrome.vue'
+import { useRealtimeSync } from '@/composables/useRealtimeSync'
 import { useTheme } from '@/composables/useTheme'
 import { api, uploadImageItem } from '@/lib/api'
 import { useAppStore } from '@/stores/app'
@@ -34,6 +35,11 @@ const currentUser = ref<User | null>(null)
 const dragOverActive = ref(false)
 let dragDepth = 0
 let internalDrag = false
+
+useRealtimeSync(
+  computed(() => currentUser.value !== null),
+  queryClient,
+)
 
 function consumeItemDeepLink() {
   const params = new URLSearchParams(window.location.search)
