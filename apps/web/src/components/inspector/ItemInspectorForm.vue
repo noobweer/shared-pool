@@ -29,26 +29,27 @@ const prefix = props.mobile ? 'mobile-inspector' : 'inspector'
 </script>
 
 <template>
-  <!-- Uncropped preview image -->
-  <button
-    v-if="(item.media_url || item.thumb_url) && !imgFailed"
-    type="button"
-    :aria-label="mobile ? 'Zoom preview' : 'Open full-screen zoom viewer'"
-    class="block w-full overflow-hidden rounded-xl bg-[var(--bg-subtle)] focus-visible:outline-offset-2"
-    :class="mobile ? '' : 'cursor-zoom-in'"
-    @click="emit('zoom', item)"
-  >
-    <img
-      :src="resolveMediaUrl(item.media_url || item.thumb_url)"
-      :alt="item.title || 'Saved preview'"
-      :width="item.media_width || undefined"
-      :height="item.media_height || undefined"
-      draggable="false"
-      class="block h-auto w-full select-none object-contain"
-      :class="mobile ? 'max-h-60' : 'max-h-72'"
-      @error="emit('imgError')"
-    />
-  </button>
+  <!-- Uncropped preview image (shrink-wrapped so no gray letterbox bars appear at any aspect ratio) -->
+  <div v-if="(item.media_url || item.thumb_url) && !imgFailed" class="flex justify-center">
+    <button
+      type="button"
+      :aria-label="mobile ? 'Zoom preview' : 'Open full-screen zoom viewer'"
+      class="block max-w-full overflow-hidden rounded-xl focus-visible:outline-offset-2"
+      :class="mobile ? '' : 'cursor-zoom-in'"
+      @click="emit('zoom', item)"
+    >
+      <img
+        :src="resolveMediaUrl(item.media_url || item.thumb_url)"
+        :alt="item.title || 'Saved preview'"
+        :width="item.media_width || undefined"
+        :height="item.media_height || undefined"
+        draggable="false"
+        class="block h-auto w-auto max-w-full select-none"
+        :class="mobile ? 'max-h-72' : 'max-h-80'"
+        @error="emit('imgError')"
+      />
+    </button>
+  </div>
 
   <div>
     <label
