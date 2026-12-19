@@ -165,17 +165,21 @@ onBeforeUnmount(() => {
   activeDragCleanup = null
 })
 
+let inFlightSaves = 0
+
 watch(
   () => props.items,
   () => {
-    if (!activeDragCleanup) Object.keys(itemPosOverrides).forEach((k) => delete itemPosOverrides[k])
+    if (!activeDragCleanup && inFlightSaves === 0) {
+      Object.keys(itemPosOverrides).forEach((k) => delete itemPosOverrides[k])
+    }
   },
 )
 
 watch(
   () => props.sections,
   () => {
-    if (!activeDragCleanup) {
+    if (!activeDragCleanup && inFlightSaves === 0) {
       Object.keys(sectionPosOverrides).forEach((k) => delete sectionPosOverrides[k])
     }
   },
@@ -355,8 +359,14 @@ useEventListener(window, 'blur', () => {
   spaceHeld.value = false
   isPanning.value = false
   activePanPointerId = null
-  activeDragCleanup?.()
-  activeDragCleanup = null
+  if (activeDragCleanup) {
+    activeDragCleanup()
+    activeDragCleanup = null
+    if (inFlightSaves === 0) {
+      Object.keys(itemPosOverrides).forEach((k) => delete itemPosOverrides[k])
+      Object.keys(sectionPosOverrides).forEach((k) => delete sectionPosOverrides[k])
+    }
+  }
 })
 
 // --- Card dragging ---
@@ -425,26 +435,31 @@ function onCardPointerDown(e: PointerEvent, it: Item) {
     )
     finalRect.sectionId = sec?.id ?? null
 
-    const { error } = await api.POST('/api/v1/canvas/batch', {
-      body: {
-        items: [
-          {
-            id: it.id,
-            section_id: finalRect.sectionId ?? undefined,
-            canvas_placed: true,
-            canvas_x: finalRect.x,
-            canvas_y: finalRect.y,
-            canvas_w: finalRect.w,
-          },
-        ],
-      },
-    })
-    if (error) {
-      delete itemPosOverrides[it.id]
-      toast.error('Failed to save card position')
-      return
+    inFlightSaves++
+    try {
+      const { error } = await api.POST('/api/v1/canvas/batch', {
+        body: {
+          items: [
+            {
+              id: it.id,
+              section_id: finalRect.sectionId ?? undefined,
+              canvas_placed: true,
+              canvas_x: finalRect.x,
+              canvas_y: finalRect.y,
+              canvas_w: finalRect.w,
+            },
+          ],
+        },
+      })
+      if (error) {
+        delete itemPosOverrides[it.id]
+        toast.error('Failed to save card position')
+        return
+      }
+      emit('refresh')
+    } finally {
+      inFlightSaves--
     }
-    emit('refresh')
   }
 
   activeDragCleanup = cleanup
@@ -523,28 +538,33 @@ function onSectionDragStart(e: PointerEvent, sec: Section) {
     const finalSec = sectionPosOverrides[sec.id]
     if (!finalSec) return
 
-    const { error } = await api.POST('/api/v1/canvas/batch', {
-      body: {
-        sections: [{ id: sec.id, ...finalSec }],
-        items: origChildren.map((c) => {
-          const r = itemPosOverrides[c.id] ?? c.rect
-          return {
-            id: c.id,
-            section_id: sec.id,
-            canvas_placed: true,
-            canvas_x: r.x,
-            canvas_y: r.y,
-            canvas_w: r.w,
-          }
-        }),
-      },
-    })
-    if (error) {
-      rollback()
-      toast.error('Failed to save section position')
-      return
+    inFlightSaves++
+    try {
+      const { error } = await api.POST('/api/v1/canvas/batch', {
+        body: {
+          sections: [{ id: sec.id, ...finalSec }],
+          items: origChildren.map((c) => {
+            const r = itemPosOverrides[c.id] ?? c.rect
+            return {
+              id: c.id,
+              section_id: sec.id,
+              canvas_placed: true,
+              canvas_x: r.x,
+              canvas_y: r.y,
+              canvas_w: r.w,
+            }
+          }),
+        },
+      })
+      if (error) {
+        rollback()
+        toast.error('Failed to save section position')
+        return
+      }
+      emit('refresh')
+    } finally {
+      inFlightSaves--
     }
-    emit('refresh')
   }
 
   activeDragCleanup = cleanup
@@ -596,16 +616,21 @@ function onSectionResizeStart(e: PointerEvent, sec: Section) {
     cleanup()
     const finalSec = sectionPosOverrides[sec.id]
     if (!finalSec) return
-    const { error } = await api.PATCH('/api/v1/sections/{id}', {
-      params: { path: { id: sec.id } },
-      body: { width: finalSec.width, height: finalSec.height },
-    })
-    if (error) {
-      delete sectionPosOverrides[sec.id]
-      toast.error('Failed to resize section')
-      return
+    inFlightSaves++
+    try {
+      const { error } = await api.PATCH('/api/v1/sections/{id}', {
+        params: { path: { id: sec.id } },
+        body: { width: finalSec.width, height: finalSec.height },
+      })
+      if (error) {
+        delete sectionPosOverrides[sec.id]
+        toast.error('Failed to resize section')
+        return
+      }
+      emit('refresh')
+    } finally {
+      inFlightSaves--
     }
-    emit('refresh')
   }
 
   activeDragCleanup = cleanup

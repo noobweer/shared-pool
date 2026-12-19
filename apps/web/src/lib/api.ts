@@ -4,6 +4,24 @@ export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\
 
 export const api = createPoolClient(API_BASE_URL)
 
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(fn: (() => void) | null) {
+  unauthorizedHandler = fn
+}
+
+api.use({
+  onResponse({ request, response }) {
+    if (response.status === 401 && unauthorizedHandler) {
+      const path = new URL(request.url, window.location.origin).pathname
+      if (!path.startsWith('/api/v1/auth/')) {
+        unauthorizedHandler()
+      }
+    }
+    return response
+  },
+})
+
 export function resolveMediaUrl(path?: string | null): string {
   if (!path) return ''
   if (/^(https?:|data:|blob:)/i.test(path)) return path
@@ -30,6 +48,9 @@ export async function uploadImageItem(payload: {
     credentials: 'include',
     body: form,
   })
+  if (res.status === 401 && unauthorizedHandler) {
+    unauthorizedHandler()
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Upload failed' }))
     throw new Error(err.detail || 'Upload failed')

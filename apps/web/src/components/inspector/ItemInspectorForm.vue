@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Item, Space } from '@shared-pool/api-client'
+import { computed } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import SpaceSelect from '@/components/ui/SpaceSelect.vue'
 import { resolveMediaUrl } from '@/lib/api'
@@ -26,6 +27,13 @@ const emit = defineEmits<{
 }>()
 
 const prefix = props.mobile ? 'mobile-inspector' : 'inspector'
+
+const imageAspectStyle = computed(() => {
+  if (props.item.media_width > 0 && props.item.media_height > 0) {
+    return { aspectRatio: `${props.item.media_width} / ${props.item.media_height}` }
+  }
+  return undefined
+})
 </script>
 
 <template>
@@ -34,7 +42,7 @@ const prefix = props.mobile ? 'mobile-inspector' : 'inspector'
     <button
       type="button"
       :aria-label="mobile ? 'Zoom preview' : 'Open full-screen zoom viewer'"
-      class="block max-w-full overflow-hidden rounded-xl focus-visible:outline-offset-2"
+      class="block max-w-full overflow-hidden rounded-xl border border-[var(--border-hair)] bg-[var(--bg-subtle)]/35 focus-visible:outline-offset-2"
       :class="mobile ? '' : 'cursor-zoom-in'"
       @click="emit('zoom', item)"
     >
@@ -43,6 +51,7 @@ const prefix = props.mobile ? 'mobile-inspector' : 'inspector'
         :alt="item.title || 'Saved preview'"
         :width="item.media_width || undefined"
         :height="item.media_height || undefined"
+        :style="imageAspectStyle"
         draggable="false"
         class="block h-auto w-auto max-w-full select-none"
         :class="mobile ? 'max-h-72' : 'max-h-80'"

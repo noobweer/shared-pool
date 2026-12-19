@@ -3,7 +3,7 @@ import type { Item, Space, User } from '@shared-pool/api-client'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { useDebounce, useEventListener } from '@vueuse/core'
 import { TooltipProvider } from 'reka-ui'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Toaster, toast } from 'vue-sonner'
 import AiTriageModal from '@/components/AiTriageModal.vue'
 import AuthView from '@/components/AuthView.vue'
@@ -20,7 +20,7 @@ import SpaceCanvas from '@/components/SpaceCanvas.vue'
 import TopChrome from '@/components/TopChrome.vue'
 import { useRealtimeSync } from '@/composables/useRealtimeSync'
 import { useTheme } from '@/composables/useTheme'
-import { api, uploadImageItem } from '@/lib/api'
+import { api, setUnauthorizedHandler, uploadImageItem } from '@/lib/api'
 import { useAppStore } from '@/stores/app'
 import SolarGalleryAddLinear from '~icons/solar/gallery-add-linear'
 
@@ -39,7 +39,21 @@ let internalDrag = false
 useRealtimeSync(
   computed(() => currentUser.value !== null),
   queryClient,
+  { onAuthInvalid: handleLogout },
 )
+
+onMounted(() => {
+  setUnauthorizedHandler(() => {
+    if (currentUser.value !== null) {
+      handleLogout()
+    }
+  })
+  bootApp()
+})
+
+onBeforeUnmount(() => {
+  setUnauthorizedHandler(null)
+})
 
 function consumeItemDeepLink() {
   const params = new URLSearchParams(window.location.search)
@@ -86,9 +100,7 @@ useEventListener(window, 'dragend', () => {
   dragOverActive.value = false
 })
 
-onMounted(() => {
-  bootApp()
-})
+// bootApp is invoked inside the onMounted hook above.
 
 const debouncedQuery = useDebounce(
   computed(() => app.searchQuery),
@@ -204,13 +216,26 @@ const fallbackItemQuery = useQuery({
   ),
   queryFn: async () => {
     if (!app.selectedItemId) return null
-    const { data, error } = await api.GET('/api/v1/items/{id}', {
+    const { data, error, response } = await api.GET('/api/v1/items/{id}', {
       params: { path: { id: app.selectedItemId } },
     })
+    if (response.status === 404) {
+      app.closeItem()
+      return null
+    }
     if (error) throw error
     return data.item
   },
 })
+
+watch(
+  () => fallbackItemQuery.error.value,
+  (err) => {
+    if ((err as { status?: number } | null)?.status === 404) {
+      app.closeItem()
+    }
+  },
+)
 
 const selectedItem = computed(() => localSelectedItem.value ?? fallbackItemQuery.data.value ?? null)
 

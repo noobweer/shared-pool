@@ -128,19 +128,30 @@ async function saveChanges() {
   if (!isDirty.value) return
   saving.value = true
   try {
+    const body: {
+      title?: string
+      user_note?: string
+      space_id?: string
+      tags?: string[]
+    } = {}
+    const trimmedTitle = title.value.trim()
+    if (trimmedTitle !== props.item.title) body.title = trimmedTitle
+    if (userNote.value !== props.item.user_note) body.user_note = userNote.value
+    if (spaceId.value !== props.item.space_id) body.space_id = spaceId.value
+    if (tags.value.join(',') !== (props.item.tags ?? []).join(',')) body.tags = tags.value
+
     const { data, error } = await api.PATCH('/api/v1/items/{id}', {
       params: { path: { id: props.item.id } },
-      body: {
-        title: title.value.trim(),
-        user_note: userNote.value,
-        space_id: spaceId.value,
-        tags: tags.value,
-      },
+      body,
     })
     if (error || !data) {
       toast.error('Failed to save changes')
       return
     }
+    title.value = data.item.title
+    userNote.value = data.item.user_note
+    spaceId.value = data.item.space_id
+    tags.value = [...(data.item.tags ?? [])]
     emit('updated', data.item)
     toast.success('Saved', { duration: 1400 })
   } catch {

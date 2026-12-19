@@ -5,6 +5,11 @@ import 'vue-sonner/style.css'
 import App from './App.vue'
 import './styles/main.css'
 
+function isNonRetryableError(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status
+  return status === 401 || status === 403 || status === 404
+}
+
 const app = createApp(App)
 
 app.use(createPinia())
@@ -14,6 +19,7 @@ app.use(VueQueryPlugin, {
       queries: {
         staleTime: 15_000,
         refetchOnWindowFocus: true,
+        retry: (failureCount, error) => !isNonRetryableError(error) && failureCount < 2,
       },
     },
   }),

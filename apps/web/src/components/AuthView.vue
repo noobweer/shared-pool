@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { User } from '@shared-pool/api-client'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import AuthShowcase from '@/components/auth/AuthShowcase.vue'
 import BrandLogo from '@/components/ui/BrandLogo.vue'
 import { useTheme } from '@/composables/useTheme'
@@ -50,8 +50,32 @@ const subheading = computed(() => {
   return 'Sign in to your visual reference vault.'
 })
 
+function scrubInviteParam() {
+  if (typeof window === 'undefined') return
+  const params = new URLSearchParams(window.location.search)
+  if (!params.has('invite')) return
+  params.delete('invite')
+  const qs = params.toString()
+  window.history.replaceState(
+    {},
+    '',
+    qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
+  )
+}
+
+onMounted(() => {
+  if (initialInvite) scrubInviteParam()
+})
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  const e = err as { detail?: string; errors?: { message?: string }[] } | undefined
+  return e?.errors?.[0]?.message || e?.detail || fallback
+}
+
 async function submit() {
+  if (loading.value) return
   error.value = ''
+  showPassword.value = false
   loading.value = true
   try {
     if (mode.value === 'setup') {
@@ -63,12 +87,10 @@ async function submit() {
         },
       })
       if (err || !data) {
-        error.value = (err as { detail?: string })?.detail || 'Setup failed'
+        error.value = extractErrorMessage(err, 'Setup failed')
         return
       }
-      if (initialInvite && typeof window !== 'undefined') {
-        window.history.replaceState({}, '', window.location.pathname)
-      }
+      scrubInviteParam()
       emit('authenticated', data.user)
     } else if (mode.value === 'invite') {
       const { data, error: err } = await api.POST('/api/v1/auth/register', {
@@ -80,12 +102,10 @@ async function submit() {
         },
       })
       if (err || !data) {
-        error.value = (err as { detail?: string })?.detail || 'Registration failed'
+        error.value = extractErrorMessage(err, 'Registration failed')
         return
       }
-      if (initialInvite && typeof window !== 'undefined') {
-        window.history.replaceState({}, '', window.location.pathname)
-      }
+      scrubInviteParam()
       emit('authenticated', data.user)
     } else {
       const { data, error: err } = await api.POST('/api/v1/auth/login', {
@@ -95,12 +115,10 @@ async function submit() {
         },
       })
       if (err || !data) {
-        error.value = (err as { detail?: string })?.detail || 'Invalid credentials'
+        error.value = extractErrorMessage(err, 'Invalid credentials')
         return
       }
-      if (initialInvite && typeof window !== 'undefined') {
-        window.history.replaceState({}, '', window.location.pathname)
-      }
+      scrubInviteParam()
       emit('authenticated', data.user)
     }
   } catch {
@@ -112,6 +130,7 @@ async function submit() {
 
 function toggleMode() {
   mode.value = mode.value === 'login' ? 'invite' : 'login'
+  showPassword.value = false
   error.value = ''
 }
 </script>
@@ -169,6 +188,7 @@ function toggleMode() {
               name="invite_code"
               type="text"
               required
+              minlength="4"
               autocomplete="off"
               spellcheck="false"
               enterkeyhint="next"
@@ -190,6 +210,7 @@ function toggleMode() {
               name="name"
               type="text"
               required
+              maxlength="64"
               autocomplete="name"
               enterkeyhint="next"
               placeholder="Alex"
@@ -297,7 +318,7 @@ function toggleMode() {
             href="https://github.com/noobweer/shared-pool"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--fg-primary)]"
+            class="inline-flex min-h-7 items-center gap-1.5 py-1 transition-colors hover:text-[var(--fg-primary)]"
           >
             <svg class="size-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path
@@ -312,7 +333,7 @@ function toggleMode() {
             <PopoverTrigger as-child>
               <button
                 type="button"
-                class="cursor-pointer transition-colors hover:text-[var(--fg-primary)]"
+                class="min-h-7 cursor-pointer py-1 transition-colors hover:text-[var(--fg-primary)]"
               >
                 Need access? Contact
               </button>
