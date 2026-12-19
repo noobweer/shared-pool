@@ -8,6 +8,7 @@
   "scripts": {
     "dev:web": "bun --cwd apps/web dev",
     "build:web": "bun --cwd apps/web build",
+    "build:ext": "bun apps/extension/build.mjs",
     "typecheck:web": "bun --cwd apps/web typecheck",
     "gen:api": "bun --cwd packages/api-client generate",
     "lint": "oxlint apps/web/src packages/api-client/src",
