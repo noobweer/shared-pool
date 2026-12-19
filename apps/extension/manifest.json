@@ -25,7 +25,7 @@
   "host_permissions": ["http://*/*", "https://*/*"],
   "browser_specific_settings": {
     "gecko": {
-      "id": "shared-pool@local.extension",
+      "id": "shared-pool-ext@personal.vault",
       "strict_min_version": "121.0",
       "data_collection_permissions": {
         "required": ["none"]
