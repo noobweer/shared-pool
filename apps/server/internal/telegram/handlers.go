@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -12,12 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/extract"
-	"github.com/shared-pool/server/internal/shortid"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
-	// Strictly require private 1-on-1 DM chats to avoid leaking tokens/private references in groups.
+	// Strictly require private 1-on-1 DM chats to avoid leaking tokens or private references in groups.
 	if msg.From == nil || msg.Chat.Type != "private" {
 		return
 	}
@@ -39,30 +37,31 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 	}
 
 	if !b.userLimiter.Allow(tgID) {
-		b.sendHTML(ctx, chatID, msg.MessageID, "⏳ <b>Rate limit reached</b> — please wait a few seconds before sending more items.", nil)
+		b.sendHTML(ctx, chatID, msg.MessageID, "Rate limit reached — try again in a few seconds.", nil)
 		return
 	}
 
 	user, err := b.queries.GetUserByTelegramID(ctx, &tgID)
 	if err != nil {
-		b.sendHTML(ctx, chatID, 0, "<b>Not linked yet</b>\n\nCreate a token in <b>Settings → API Tokens</b> and send:\n<code>/link sp_live_...</code>\n<i>I'll delete your token message automatically.</i>", nil)
+		b.sendHTML(ctx, chatID, 0, "Not connected. Send <code>/link sp_live_...</code> with an API token from Settings.", nil)
 		return
 	}
 
 	switch cmd {
 	case "/unlink":
-		_ = b.queries.UnlinkTelegramUser(ctx, user.ID)
-		b.sendHTML(ctx, chatID, 0, "🔌 <b>Disconnected</b>\nYour Telegram account has been unlinked from Shared Pool.", nil)
+		if err := b.queries.UnlinkTelegramUser(ctx, user.ID); err != nil {
+			b.sendHTML(ctx, chatID, 0, "Failed to disconnect account. Please try again.", nil)
+			return
+		}
+		b.sendHTML(ctx, chatID, 0, "Disconnected from Shared Pool.", nil)
 		return
 	case "/spaces":
-		if spaces, err := b.queries.ListSpacesForUser(ctx, user.ID); err == nil {
-			b.sendHTML(ctx, chatID, 0, formatSpacesList(spaces), nil)
+		spaces, err := b.queries.ListSpacesForUser(ctx, user.ID)
+		if err != nil {
+			b.sendHTML(ctx, chatID, 0, "Could not load spaces.", nil)
+			return
 		}
-		return
-	case "/recent":
-		if items, err := b.queries.ListItems(ctx, db.ListItemsParams{UserID: user.ID, LimitCount: 5, OffsetCount: 0}); err == nil {
-			b.sendHTML(ctx, chatID, 0, formatRecentList(items), nil)
-		}
+		b.sendHTML(ctx, chatID, 0, formatSpacesList(spaces), nil)
 		return
 	}
 
@@ -76,16 +75,16 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 	note := stripMatchedSpaceToken(rawNote, matchedToken)
 
 	if imageFileID := extractImageFileID(msg); imageFileID != "" {
-		b.handlePhotoSave(ctx, msg, user.ID, imageFileID, body, note, tags, targetSpace, writableSpaces)
+		b.handlePhotoSave(ctx, msg, user.ID, imageFileID, body, note, tags, targetSpace)
 		return
 	}
 
 	foundURL := extractMessageURL(msg, body)
 	if foundURL == "" {
-		b.sendHTML(ctx, chatID, msg.MessageID, "Send a link or photo to save into <b>Shared Pool</b>, or tap /help.", nil)
+		b.sendHTML(ctx, chatID, msg.MessageID, "Forward a link or image to save it.", nil)
 		return
 	}
-	b.handleURLSave(ctx, msg, user.ID, foundURL, note, tags, targetSpace, writableSpaces)
+	b.handleURLSave(ctx, msg, user.ID, foundURL, note, tags, targetSpace)
 }
 
 func (b *Bot) sendHelpCard(ctx context.Context, chatID, tgID int64) {
@@ -95,31 +94,30 @@ func (b *Bot) sendHelpCard(ctx context.Context, chatID, tgID int64) {
 			displayName = u.DisplayName
 		}
 	}
-	text, kb := formatHelpCard(displayName)
-	b.sendHTML(ctx, chatID, 0, text, kb)
+	b.sendHTML(ctx, chatID, 0, formatHelpCard(displayName), nil)
 }
 
 func (b *Bot) handleLinkCommand(ctx context.Context, chatID, msgID, tgID int64, cmdArgs []string) {
-	// Always attempt to delete the user's message immediately so secret tokens never linger in chat.
+	// Always delete the user's message immediately so secret tokens never linger in chat history.
 	deleted := b.deleteMessage(ctx, chatID, msgID)
 	if !b.linkLimiter.Allow(tgID) {
-		b.sendHTML(ctx, chatID, 0, "⏳ <b>Too many link attempts</b> — please wait a few minutes and try again.", nil)
+		b.sendHTML(ctx, chatID, 0, "Too many link attempts — please wait a few minutes.", nil)
 		return
 	}
 	if len(cmdArgs) < 1 {
-		b.sendHTML(ctx, chatID, 0, "<b>Link your account</b>\n\nSend <code>/link sp_live_...</code> with a token from <b>Settings → API Tokens</b>.\n<i>Your message will be deleted automatically once read.</i>", nil)
+		b.sendHTML(ctx, chatID, 0, "Send <code>/link sp_live_...</code> with a token from Settings.\n<i>Your message will be deleted automatically.</i>", nil)
 		return
 	}
 
-	delNote := "🔒 <i>Token message deleted automatically.</i>"
+	delNote := "<i>Token message removed.</i>"
 	if !deleted {
-		delNote = "⚠️ <i>Please delete your /link message manually.</i>"
+		delNote = "<i>Please delete your /link message manually.</i>"
 	}
 
 	hash := auth.HashToken(cmdArgs[0])
 	u, err := b.queries.GetUserByAPITokenHash(ctx, hash)
 	if err != nil {
-		b.sendHTML(ctx, chatID, 0, "<b>Invalid API token</b>\nGenerate a fresh token in <b>Settings → API Tokens</b>.\n\n"+delNote, nil)
+		b.sendHTML(ctx, chatID, 0, "Invalid API token.\n"+delNote, nil)
 		return
 	}
 	if err := b.queries.LinkTelegramUser(ctx, db.LinkTelegramUserParams{
@@ -128,7 +126,7 @@ func (b *Bot) handleLinkCommand(ctx context.Context, chatID, msgID, tgID int64, 
 	}); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			b.sendHTML(ctx, chatID, 0, "This Telegram account is already linked to another Shared Pool user. Send /unlink first.", nil)
+			b.sendHTML(ctx, chatID, 0, "This Telegram account is already linked to another user. Send /unlink first.", nil)
 			return
 		}
 		b.sendHTML(ctx, chatID, 0, "Failed to link account. Please try again.", nil)
@@ -136,9 +134,9 @@ func (b *Bot) handleLinkCommand(ctx context.Context, chatID, msgID, tgID int64, 
 	}
 
 	b.sendHTML(ctx, chatID, 0,
-		fmt.Sprintf("✅ <b>Connected as %s</b>\n\nForward links, posts, or photos anytime — Gemini will auto-tag and translate notes in the background.\n\n%s",
+		fmt.Sprintf("Connected as <b>%s</b>. Forward links or images anytime.\n%s",
 			html.EscapeString(u.DisplayName), delNote),
-		quickNavKeyboard(),
+		nil,
 	)
 }
 
@@ -159,69 +157,35 @@ func (b *Bot) handlePhotoSave(
 	fileID, body, note string,
 	tags []string,
 	targetSpace db.ListWritableSpacesForUserRow,
-	writableSpaces []db.ListWritableSpacesForUserRow,
 ) {
 	chatID := msg.Chat.ID
-	b.react(ctx, chatID, msg.MessageID, "👀")
-
 	rc, err := b.downloadTelegramFile(ctx, fileID)
 	if err != nil {
-		b.sendHTML(ctx, chatID, msg.MessageID, "Failed to download photo from Telegram.", nil)
+		b.sendHTML(ctx, chatID, msg.MessageID, "Failed to download image from Telegram.", nil)
 		return
 	}
 	defer rc.Close()
 
-	sid := shortid.New(6)
-	stored, err := b.media.SaveImage(sid, rc)
-	if err != nil {
-		b.sendHTML(ctx, chatID, msg.MessageID, "Failed to process image.", nil)
-		return
-	}
-
-	var urlPtr, canonPtr *string
-	if capURL := extractMessageURL(msg, body); capURL != "" {
-		if norm, canon, _, uErr := extract.CanonicalizeURL(capURL); uErr == nil {
-			urlPtr = &norm
-			canonPtr = &canon
-		}
-	}
-
-	title := "Telegram Photo " + sid
-	if note != "" {
-		title = truncateRunes(note, 80)
-	}
-
-	created, err := b.queries.CreateItem(ctx, db.CreateItemParams{
-		ShortID:          sid,
-		SpaceID:          targetSpace.ID,
-		CreatedBy:        userID,
-		Kind:             "image",
-		Url:              urlPtr,
-		CanonicalUrl:     canonPtr,
-		Domain:           "telegram",
-		Title:            title,
-		UserNote:         note,
-		Tags:             tags,
-		MediaPath:        stored.MediaPath,
-		ThumbPath:        stored.ThumbPath,
-		MediaWidth:       int32(stored.Width),
-		MediaHeight:      int32(stored.Height),
-		CanvasPlaced:     false,
-		CanvasW:          280,
-		EnrichmentStatus: "pending",
-		RawMeta:          []byte(`{"source":"telegram"}`),
+	res, err := b.poolSvc.IngestImage(ctx, pool.IngestImageInput{
+		UserID:       userID,
+		SpaceID:      targetSpace.ID,
+		SpaceName:    targetSpace.Name,
+		SpaceShortID: targetSpace.ShortID,
+		Domain:       "telegram",
+		Title:        truncateRunes(note, 80),
+		UserNote:     note,
+		Tags:         tags,
+		CaptionURL:   extractMessageURL(msg, body),
+		RawMeta:      []byte(`{"source":"telegram"}`),
+		Body:         rc,
 	})
 	if err != nil {
-		b.media.Delete(stored.MediaPath, stored.ThumbPath)
-		b.sendHTML(ctx, chatID, msg.MessageID, "Failed to save photo.", nil)
+		b.sendHTML(ctx, chatID, msg.MessageID, "Failed to save image.", nil)
 		return
 	}
-	if b.ai != nil {
-		b.ai.Wake()
-	}
-	b.react(ctx, chatID, msg.MessageID, "⚡")
-	card := formatSavedCard("Saved image to", targetSpace.Name, targetSpace.Icon, targetSpace.IsInbox, created.ShortID, created.Title, "", note, tags)
-	kb := buildItemKeyboard(created.ShortID, targetSpace.ID, writableSpaces, b.itemWebURL(created.ShortID))
+
+	card := formatSavedCard("Saved to", res.SpaceName, res.Item.ShortID, res.Item.Title, "")
+	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID))
 	b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
 }
 
@@ -232,85 +196,33 @@ func (b *Bot) handleURLSave(
 	foundURL, note string,
 	tags []string,
 	targetSpace db.ListWritableSpacesForUserRow,
-	writableSpaces []db.ListWritableSpacesForUserRow,
 ) {
 	chatID := msg.Chat.ID
-	b.react(ctx, chatID, msg.MessageID, "👀")
-
 	cleanNote := strings.TrimSpace(strings.ReplaceAll(note, foundURL, ""))
-	extracted, err := b.extractor.Extract(ctx, foundURL)
-	if err != nil {
-		b.sendHTML(ctx, chatID, msg.MessageID, "URL is invalid or blocked.", nil)
-		return
-	}
 
-	canon := extracted.CanonicalURL
-	if existing, err := b.queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
+	res, err := b.poolSvc.IngestURL(ctx, pool.IngestURLInput{
 		UserID:       userID,
-		CanonicalUrl: &canon,
-	}); err == nil {
-		b.react(ctx, chatID, msg.MessageID, "👌")
-		dupIcon, dupInbox := findSpaceVisual(writableSpaces, existing.SpaceID)
-		card := formatSavedCard("Already saved in", existing.SpaceName, dupIcon, dupInbox, existing.ShortID, existing.Title, existing.Domain, existing.UserNote, existing.Tags)
-		kb := buildItemKeyboard(existing.ShortID, existing.SpaceID, writableSpaces, b.itemWebURL(existing.ShortID))
-		b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
-		return
-	}
-
-	sid := shortid.New(6)
-	var mediaPath, thumbPath string
-	var mediaW, mediaH int32
-	if extracted.ImageURL != "" {
-		if rc, err := b.extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL); err == nil {
-			if stored, err := b.media.SaveImage(sid, rc); err == nil {
-				mediaPath = stored.MediaPath
-				thumbPath = stored.ThumbPath
-				mediaW = int32(stored.Width)
-				mediaH = int32(stored.Height)
-			}
-			rc.Close()
-		}
-	}
-
-	summary := extracted.Summary
-	if extracted.Kind == "youtube" {
-		summary = ""
-	}
-	rawMetaBytes, _ := json.Marshal(extracted.RawMeta)
-	urlPtr := &extracted.URL
-	canonPtr := &extracted.CanonicalURL
-
-	created, err := b.queries.CreateItem(ctx, db.CreateItemParams{
-		ShortID:          sid,
-		SpaceID:          targetSpace.ID,
-		CreatedBy:        userID,
-		Kind:             extracted.Kind,
-		Url:              urlPtr,
-		CanonicalUrl:     canonPtr,
-		Domain:           extracted.Domain,
-		Title:            extracted.Title,
-		AiSummary:        summary,
-		UserNote:         cleanNote,
-		Tags:             tags,
-		MediaPath:        mediaPath,
-		ThumbPath:        thumbPath,
-		MediaWidth:       mediaW,
-		MediaHeight:      mediaH,
-		CanvasPlaced:     false,
-		CanvasW:          280,
-		EnrichmentStatus: "pending",
-		RawMeta:          rawMetaBytes,
+		SpaceID:      targetSpace.ID,
+		SpaceName:    targetSpace.Name,
+		SpaceShortID: targetSpace.ShortID,
+		RawURL:       foundURL,
+		UserNote:     cleanNote,
+		Tags:         tags,
 	})
 	if err != nil {
-		b.media.Delete(mediaPath, thumbPath)
+		if strings.HasPrefix(err.Error(), "invalid url:") {
+			b.sendHTML(ctx, chatID, msg.MessageID, "URL is invalid or blocked.", nil)
+			return
+		}
 		b.sendHTML(ctx, chatID, msg.MessageID, "Failed to save link.", nil)
 		return
 	}
-	if b.ai != nil {
-		b.ai.Wake()
+
+	label := "Saved to"
+	if res.Duplicate {
+		label = "Already in"
 	}
-	b.react(ctx, chatID, msg.MessageID, "⚡")
-	card := formatSavedCard("Saved to", targetSpace.Name, targetSpace.Icon, targetSpace.IsInbox, created.ShortID, created.Title, created.Domain, cleanNote, tags)
-	kb := buildItemKeyboard(created.ShortID, targetSpace.ID, writableSpaces, b.itemWebURL(created.ShortID))
+	card := formatSavedCard(label, res.SpaceName, res.Item.ShortID, res.Item.Title, res.Item.Domain)
+	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID))
 	b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
 }

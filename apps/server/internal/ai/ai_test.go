@@ -1,0 +1,78 @@
+package ai
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+	db "github.com/shared-pool/server/internal/db/sqlc"
+)
+
+func TestStripJSONFencesAndCleanTags(t *testing.T) {
+	raw := "```json\n[{\"ok\":true}]\n```"
+	if got := stripJSONFences(raw); got != `[{"ok":true}]` {
+		t.Fatalf("stripJSONFences = %q", got)
+	}
+
+	gotTags := cleanTagList([]string{" #UI ", "ui", "Design-System", "", "#design-system"})
+	if !slices.Equal(gotTags, []string{"ui", "design-system"}) {
+		t.Fatalf("cleanTagList = %v", gotTags)
+	}
+}
+
+func TestTriageHeuristicRoutesBySignals(t *testing.T) {
+	mobileID := uuid.New()
+	desktopID := uuid.New()
+	refsID := uuid.New()
+	targets := []db.ListWritableSpacesForUserRow{
+		{ID: mobileID, Name: "Mobile Design"},
+		{ID: desktopID, Name: "Desktop Design"},
+		{ID: refsID, Name: "References"},
+	}
+
+	items := []db.Item{
+		{ID: uuid.New(), Kind: "web", Title: "iOS Navigation Patterns"},
+		{ID: uuid.New(), Kind: "pinterest", Title: "Minimal Dashboard Layout"},
+		{ID: uuid.New(), Kind: "youtube", Title: "Go Concurrency Explained"},
+	}
+
+	got := triageHeuristic(items, targets)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 suggestions, got %d", len(got))
+	}
+	if got[0].TargetSpaceID != mobileID {
+		t.Errorf("expected iOS item -> Mobile Design, got %s", got[0].TargetSpaceName)
+	}
+	if got[1].TargetSpaceID != desktopID {
+		t.Errorf("expected Pinterest item -> Desktop Design, got %s", got[1].TargetSpaceName)
+	}
+	if got[2].TargetSpaceID != refsID {
+		t.Errorf("expected YouTube item -> References, got %s", got[2].TargetSpaceName)
+	}
+}
+
+func TestComputeCanvasLayoutPlacesNewSectionsBelowExisting(t *testing.T) {
+	existingSec := db.Section{
+		ID:     uuid.New(),
+		Title:  "Existing",
+		Color:  "neutral",
+		X:      60,
+		Y:      60,
+		Width:  640,
+		Height: 400,
+	}
+	groups := map[string][]db.Item{
+		"Existing": {{ID: uuid.New(), Title: "Item A"}},
+		"NewGroup": {{ID: uuid.New(), Title: "Item B"}},
+	}
+
+	plan := computeCanvasLayout("heuristic", groups, []db.Section{existingSec}, 2)
+	if len(plan.Sections) != 2 || len(plan.Placements) != 2 {
+		t.Fatalf("unexpected plan counts: sections=%d placements=%d", len(plan.Sections), len(plan.Placements))
+	}
+	for _, s := range plan.Sections {
+		if s.Title == "NewGroup" && s.Y < existingSec.Y+existingSec.Height {
+			t.Errorf("new section Y=%v overlaps existing section bottom=%v", s.Y, existingSec.Y+existingSec.Height)
+		}
+	}
+}

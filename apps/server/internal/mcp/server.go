@@ -9,6 +9,7 @@ import (
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/extract"
 	"github.com/shared-pool/server/internal/media"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type Deps struct {
@@ -16,6 +17,7 @@ type Deps struct {
 	Extractor *extract.Extractor
 	Media     *media.Store
 	AI        *ai.Service
+	PoolSvc   *pool.Service
 }
 
 func NewHTTPHandler(deps Deps) http.Handler {

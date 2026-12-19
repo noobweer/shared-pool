@@ -113,7 +113,9 @@ func (s *Server) registerAI(api huma.API) {
 		if _, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: input.ID, UserID: u.ID}); err != nil {
 			return nil, huma.Error404NotFound("item not found")
 		}
-		_ = s.Queries.ResetItemEnrichment(ctx, input.ID)
+		if err := s.Queries.ResetItemEnrichment(ctx, input.ID); err != nil {
+			return nil, huma.Error500InternalServerError("reset enrichment", err)
+		}
 		if s.AI != nil {
 			s.AI.Wake()
 		}

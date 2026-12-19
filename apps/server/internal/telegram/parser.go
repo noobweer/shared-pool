@@ -5,7 +5,6 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/google/uuid"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 )
 
@@ -39,15 +38,6 @@ func normalizeSpaceHint(s string) string {
 	s = strings.ReplaceAll(s, "_", " ")
 	s = strings.ReplaceAll(s, "-", " ")
 	return strings.Join(strings.Fields(s), " ")
-}
-
-func findSpaceVisual(spaces []db.ListWritableSpacesForUserRow, id uuid.UUID) (icon string, isInbox bool) {
-	for _, sp := range spaces {
-		if sp.ID == id {
-			return sp.Icon, sp.IsInbox
-		}
-	}
-	return "", false
 }
 
 func matchTargetSpace(spaces []db.ListWritableSpacesForUserRow, candidates []spaceCandidate) (db.ListWritableSpacesForUserRow, string) {

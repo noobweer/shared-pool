@@ -2,16 +2,85 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/shared-pool/server/internal/auth"
 	dbqueries "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/media"
+	"github.com/shared-pool/server/internal/shortid"
 )
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
+func withRecover(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("http panic recovered",
+					"panic", rec,
+					"method", r.Method,
+					"path", r.URL.Path,
+					"stack", string(debug.Stack()),
+				)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"detail":"internal server error"}`))
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func withRequestLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqID := r.Header.Get("X-Request-ID")
+		if reqID == "" {
+			reqID = shortid.New(8)
+		}
+		w.Header().Set("X-Request-ID", reqID)
+
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		start := time.Now()
+		next.ServeHTTP(rec, r)
+
+		// Skip noisy 200 health checks and static asset hits from info logs.
+		if r.URL.Path == "/api/v1/health" && rec.status < 400 {
+			return
+		}
+		attrs := []any{
+			"req_id", reqID,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"ms", time.Since(start).Milliseconds(),
+		}
+		if rec.status >= 500 {
+			slog.Error("http request", attrs...)
+		} else if rec.status >= 400 {
+			slog.Warn("http request", attrs...)
+		} else if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/mcp") {
+			slog.Info("http request", attrs...)
+		}
+	})
+}
 
 func runSessionPruner(ctx context.Context, queries *dbqueries.Queries) {
 	ticker := time.NewTicker(1 * time.Hour)

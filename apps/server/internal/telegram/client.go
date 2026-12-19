@@ -68,11 +68,9 @@ func (b *Bot) postJSON(ctx context.Context, method string, payload any) (bool, e
 
 func (b *Bot) registerCommands(ctx context.Context) {
 	cmds := []tgBotCommand{
-		{Command: "spaces", Description: "List spaces & @slug shortcuts"},
-		{Command: "recent", Description: "Show last 5 saved references"},
-		{Command: "help", Description: "How to save links, photos & tags"},
+		{Command: "spaces", Description: "List spaces and @slug shortcuts"},
 		{Command: "link", Description: "Connect account (/link sp_live_...)"},
-		{Command: "unlink", Description: "Disconnect this Telegram account"},
+		{Command: "unlink", Description: "Disconnect Telegram account"},
 	}
 	if _, err := b.postJSON(ctx, "setMyCommands", map[string]any{
 		"commands": cmds,
@@ -172,19 +170,6 @@ func (b *Bot) deleteMessage(ctx context.Context, chatID, msgID int64) bool {
 		return false
 	}
 	return ok
-}
-
-func (b *Bot) react(ctx context.Context, chatID, msgID int64, emoji string) {
-	if msgID <= 0 || emoji == "" {
-		return
-	}
-	_, _ = b.postJSON(ctx, "setMessageReaction", map[string]any{
-		"chat_id":    chatID,
-		"message_id": msgID,
-		"reaction": []map[string]string{
-			{"type": "emoji", "emoji": emoji},
-		},
-	})
 }
 
 func (b *Bot) answerCallback(ctx context.Context, callbackID, text string) {

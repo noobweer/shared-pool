@@ -119,7 +119,9 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		_ = s.Queries.DeleteAPIToken(ctx, db.DeleteAPITokenParams{ID: input.ID, UserID: u.ID})
+		if err := s.Queries.DeleteAPIToken(ctx, db.DeleteAPITokenParams{ID: input.ID, UserID: u.ID}); err != nil {
+			return nil, huma.Error500InternalServerError("delete api token", err)
+		}
 		return &struct{}{}, nil
 	})
 

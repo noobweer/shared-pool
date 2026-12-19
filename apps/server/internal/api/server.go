@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,6 +15,7 @@ import (
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/extract"
 	"github.com/shared-pool/server/internal/media"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type Server struct {
@@ -24,6 +24,7 @@ type Server struct {
 	Extractor     *extract.Extractor
 	Media         *media.Store
 	AI            *ai.Service
+	PoolSvc       *pool.Service
 	SecureCookies bool
 }
 
@@ -74,20 +75,6 @@ func (s *Server) registerHealth(api huma.API) {
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
-}
-
-func normalizeTags(tags []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(tags))
-	for _, t := range tags {
-		c := strings.ToLower(strings.TrimSpace(t))
-		c = strings.TrimPrefix(c, "#")
-		if c != "" && !seen[c] {
-			seen[c] = true
-			out = append(out, c)
-		}
-	}
-	return out
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

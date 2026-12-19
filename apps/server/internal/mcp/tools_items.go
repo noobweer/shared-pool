@@ -2,7 +2,6 @@ package poolmcp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -10,7 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/shortid"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type getItemInput struct {
@@ -128,82 +127,32 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			return nil, nil, err
 		}
 
-		extracted, err := deps.Extractor.Extract(ctx, in.URL)
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid url: %w", err)
-		}
-
-		canon := extracted.CanonicalURL
-		if existing, err := deps.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
-			UserID:       u.ID,
-			CanonicalUrl: &canon,
-		}); err == nil {
-			return jsonTextResult(map[string]any{
-				"duplicate": true,
-				"ref_tag":   "pool:" + existing.ShortID,
-				"title":     existing.Title,
-				"space":     existing.SpaceName,
-			}), nil, nil
-		}
-
-		sid := shortid.New(6)
-		var mediaPath, thumbPath string
-		var mediaW, mediaH int32
-		if extracted.ImageURL != "" {
-			if rc, err := deps.Extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL); err == nil {
-				if stored, err := deps.Media.SaveImage(sid, rc); err == nil {
-					mediaPath = stored.MediaPath
-					thumbPath = stored.ThumbPath
-					mediaW = int32(stored.Width)
-					mediaH = int32(stored.Height)
-				}
-				rc.Close()
-			}
-		}
-
-		summary := extracted.Summary
-		if extracted.Kind == "youtube" {
-			summary = ""
-		}
-		rawMetaBytes, _ := json.Marshal(extracted.RawMeta)
-		urlPtr := &extracted.URL
-		canonPtr := &extracted.CanonicalURL
-
-		created, err := deps.Queries.CreateItem(ctx, db.CreateItemParams{
-			ShortID:          sid,
-			SpaceID:          spaceID,
-			CreatedBy:        u.ID,
-			Kind:             extracted.Kind,
-			Url:              urlPtr,
-			CanonicalUrl:     canonPtr,
-			Domain:           extracted.Domain,
-			Title:            extracted.Title,
-			AiSummary:        summary,
-			UserNote:         strings.TrimSpace(in.Note),
-			Tags:             cleanTags(in.Tags),
-			MediaPath:        mediaPath,
-			ThumbPath:        thumbPath,
-			MediaWidth:       mediaW,
-			MediaHeight:      mediaH,
-			CanvasPlaced:     false,
-			CanvasW:          280,
-			EnrichmentStatus: "pending",
-			RawMeta:          rawMetaBytes,
+		res, err := deps.PoolSvc.IngestURL(ctx, pool.IngestURLInput{
+			UserID:    u.ID,
+			SpaceID:   spaceID,
+			SpaceName: spaceName,
+			RawURL:    in.URL,
+			UserNote:  in.Note,
+			Tags:      in.Tags,
 		})
 		if err != nil {
-			deps.Media.Delete(mediaPath, thumbPath)
 			return nil, nil, err
 		}
-		if deps.AI != nil {
-			deps.AI.Wake()
+		if res.Duplicate {
+			return jsonTextResult(map[string]any{
+				"duplicate": true,
+				"ref_tag":   "pool:" + res.Item.ShortID,
+				"title":     res.Item.Title,
+				"space":     res.SpaceName,
+			}), nil, nil
 		}
 
 		return jsonTextResult(map[string]any{
 			"saved":   true,
-			"ref_tag": "pool:" + created.ShortID,
-			"title":   created.Title,
-			"space":   spaceName,
-			"kind":    created.Kind,
+			"ref_tag": "pool:" + res.Item.ShortID,
+			"title":   res.Item.Title,
+			"space":   res.SpaceName,
+			"kind":    res.Item.Kind,
 		}), nil, nil
 	})
 }

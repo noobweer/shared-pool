@@ -10,9 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/google/uuid"
-	db "github.com/shared-pool/server/internal/db/sqlc"
 )
 
 func TestParseCommand(t *testing.T) {
@@ -23,7 +20,7 @@ func TestParseCommand(t *testing.T) {
 	}{
 		{"/start", "/start", 0},
 		{"/help@SharedPoolBot", "/help", 0},
-		{"/recent", "/recent", 0},
+		{"/spaces", "/spaces", 0},
 		{"/link sp_live_abc123", "/link", 1},
 		{"/links https://example.com", "/links", 1},
 		{"hello /link", "", 0},
@@ -37,18 +34,17 @@ func TestParseCommand(t *testing.T) {
 }
 
 func TestExtractMessageURL(t *testing.T) {
-	// 1. Forwarded channel post with hidden text_link hyperlink
 	msgForwarded := &tgMessage{
-		Text: "Крутая дизайн-система от Pond",
+		Text: "Design system from Pond",
 		Entities: []tgEntity{
 			{Type: "text_link", Offset: 0, Length: 6, URL: "https://pond.raphaelsalaja.com/"},
 		},
 	}
 	if got := extractMessageURL(msgForwarded, msgForwarded.Text); got != "https://pond.raphaelsalaja.com/" {
-		t.Fatalf("forwarded text_link = %q, want https://pond.raphaelsalaja.com/", got)
+		t.Fatalf("forwarded text_link = %q", got)
 	}
 
-	// 2. UTF-16 entity offset after surrogate-pair emoji (🔥 is 2 UTF-16 code units!)
+	// UTF-16 entity offset after surrogate-pair emoji (2 UTF-16 code units).
 	msgEmoji := &tgMessage{
 		Text: "🔥 Check https://freym.design/install now",
 		Entities: []tgEntity{
@@ -56,10 +52,9 @@ func TestExtractMessageURL(t *testing.T) {
 		},
 	}
 	if got := extractMessageURL(msgEmoji, msgEmoji.Text); got != "https://freym.design/install" {
-		t.Fatalf("utf16 url entity = %q, want https://freym.design/install", got)
+		t.Fatalf("utf16 url entity = %q", got)
 	}
 
-	// 3. Regex fallback trimming unmatched trailing punctuation while keeping balanced Wikipedia parens
 	if got := extractMessageURL(nil, "Look at (https://linear.app/features)."); got != "https://linear.app/features" {
 		t.Fatalf("trailing punct = %q", got)
 	}
@@ -78,7 +73,7 @@ func TestParseMetadataUnicodeAndSpaces(t *testing.T) {
 	}
 	finalNote := stripMatchedSpaceToken(rawNote, cands[0].rawToken)
 	if finalNote != "Крутой реф от @channel_author" {
-		t.Fatalf("finalNote = %q, want %q", finalNote, "Крутой реф от @channel_author")
+		t.Fatalf("finalNote = %q", finalNote)
 	}
 	if normalizeSpaceHint("desktop-design") != normalizeSpaceHint("Desktop Design") {
 		t.Fatalf("slug normalization mismatch")
@@ -86,15 +81,15 @@ func TestParseMetadataUnicodeAndSpaces(t *testing.T) {
 }
 
 func TestSanitizeErr(t *testing.T) {
-	b := New("123456:SECRET_TOKEN", nil, nil, nil, nil)
+	b := New("123456:SECRET_TOKEN", nil, nil, nil)
 	got := b.sanitizeErr(errors.New("Get https://api.telegram.org/bot123456:SECRET_TOKEN/getUpdates: dial tcp timeout"))
 	if strings.Contains(got, "SECRET_TOKEN") {
 		t.Fatalf("token leaked in sanitized error: %s", got)
 	}
 }
 
-func TestFormatSavedCardAndKeyboard(t *testing.T) {
-	card := formatSavedCard("Saved to", "Desktop <Design>", "monitor", false, "abc123", "Title <script>", "example.com", "Note & more", []string{"ui", "tokens"})
+func TestFormatSavedCardAndMinimalKeyboard(t *testing.T) {
+	card := formatSavedCard("Saved to", "Desktop <Design>", "abc123", "Title <script>", "example.com")
 	if strings.Contains(card, "<script>") || strings.Contains(card, "<Design>") {
 		t.Fatalf("HTML not escaped properly: %s", card)
 	}
@@ -102,33 +97,18 @@ func TestFormatSavedCardAndKeyboard(t *testing.T) {
 		t.Fatalf("expected tap-to-copy code block: %s", card)
 	}
 
-	id1 := uuid.New()
-	id2 := uuid.New()
-	spaces := []db.ListWritableSpacesForUserRow{
-		{ID: id1, ShortID: "sp1", Name: "Inbox", IsInbox: true},
-		{ID: id2, ShortID: "sp2", Name: "Desktop Design", Icon: "monitor"},
-	}
-
-	// Localhost public URL must NOT emit an invalid inline URL button
-	bLocal := New("tok", nil, nil, nil, nil)
+	bLocal := New("tok", nil, nil, nil)
 	bLocal.SetPublicBaseURL("http://localhost:5173")
-	kbLocal := buildItemKeyboard("abc123", id1, spaces, bLocal.itemWebURL("abc123"))
-	if len(kbLocal.InlineKeyboard) != 2 {
-		t.Fatalf("expected 2 keyboard rows, got %d", len(kbLocal.InlineKeyboard))
-	}
-	if !strings.HasPrefix(kbLocal.InlineKeyboard[0][0].Text, "✓ ") {
-		t.Fatalf("active space button should have checkmark, got %q", kbLocal.InlineKeyboard[0][0].Text)
-	}
-	if len(kbLocal.InlineKeyboard[1]) != 1 || kbLocal.InlineKeyboard[1][0].CallbackData != "del:abc123" {
-		t.Fatalf("expected only Delete button on localhost, got %+v", kbLocal.InlineKeyboard[1])
+	kbLocal := buildItemKeyboard("abc123", bLocal.itemWebURL("abc123"))
+	if len(kbLocal.InlineKeyboard) != 1 || len(kbLocal.InlineKeyboard[0]) != 1 || kbLocal.InlineKeyboard[0][0].Text != "Undo" {
+		t.Fatalf("expected single Undo button on localhost, got %+v", kbLocal.InlineKeyboard)
 	}
 
-	// HTTPS public URL includes "Open in Pool" button alongside Delete
-	bProd := New("tok", nil, nil, nil, nil)
+	bProd := New("tok", nil, nil, nil)
 	bProd.SetPublicBaseURL("https://pool.example.com/")
-	kbProd := buildItemKeyboard("abc123", id1, spaces, bProd.itemWebURL("abc123"))
-	if len(kbProd.InlineKeyboard[1]) != 2 || kbProd.InlineKeyboard[1][0].URL != "https://pool.example.com/?item=abc123" {
-		t.Fatalf("expected HTTPS Open button + Delete, got %+v", kbProd.InlineKeyboard[1])
+	kbProd := buildItemKeyboard("abc123", bProd.itemWebURL("abc123"))
+	if len(kbProd.InlineKeyboard) != 1 || len(kbProd.InlineKeyboard[0]) != 2 || kbProd.InlineKeyboard[0][0].URL != "https://pool.example.com/?item=abc123" {
+		t.Fatalf("expected Open + Undo buttons on HTTPS, got %+v", kbProd.InlineKeyboard)
 	}
 }
 
@@ -140,7 +120,6 @@ func TestUserRateLimiterMultiUserIsolation(t *testing.T) {
 	if lim.Allow(1001) {
 		t.Fatalf("user 1001 should be throttled on 3rd call")
 	}
-	// Another user (e.g. among 20 concurrent users) must remain completely unaffected!
 	if !lim.Allow(1002) {
 		t.Fatalf("user 1002 should NOT be throttled by user 1001")
 	}
@@ -201,24 +180,24 @@ func TestMockTelegramAPIAndSafety(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	b := New("test-token", nil, nil, nil, nil)
+	b := New("test-token", nil, nil, nil)
 	b.apiBase = srv.URL
 
-	// 1. Verify startup command menu registration
+	// 1. Minimal 3-command menu registration
 	b.registerCommands(context.Background())
 	mu.Lock()
-	if registeredCmdCount < 4 || !menuButtonSet {
-		t.Fatalf("expected >=4 registered commands and menu button, got cmds=%d menu=%v", registeredCmdCount, menuButtonSet)
+	if registeredCmdCount != 3 || !menuButtonSet {
+		t.Fatalf("expected 3 registered commands and menu button, got cmds=%d menu=%v", registeredCmdCount, menuButtonSet)
 	}
 	mu.Unlock()
 
-	// 2. Verify getUpdates parses retry_after cleanly
+	// 2. Retry-after handling
 	_, retryAfter, err := b.getUpdates(context.Background(), 0)
 	if err == nil || retryAfter != 7 {
 		t.Fatalf("expected error with retry_after=7, got err=%v retryAfter=%d", err, retryAfter)
 	}
 
-	// 3. Group chat messages must be strictly ignored (zero replies)
+	// 3. Group chats ignored
 	b.safeHandleMessage(context.Background(), &tgMessage{
 		MessageID: 10,
 		From:      &tgUser{ID: 42},
@@ -231,7 +210,7 @@ func TestMockTelegramAPIAndSafety(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 4. Private /help responds cleanly in HTML via mock server
+	// 4. Clean HTML /help reply
 	b.safeHandleMessage(context.Background(), &tgMessage{
 		MessageID: 11,
 		From:      &tgUser{ID: 42},
@@ -239,12 +218,12 @@ func TestMockTelegramAPIAndSafety(t *testing.T) {
 		Text:      "/help",
 	})
 	mu.Lock()
-	if len(sent) != 1 || sent[0]["parse_mode"] != "HTML" || !strings.Contains(sent[0]["text"].(string), "Shared Pool Bot") {
+	if len(sent) != 1 || sent[0]["parse_mode"] != "HTML" || !strings.Contains(sent[0]["text"].(string), "Shared Pool") {
 		t.Fatalf("expected HTML /help reply, got %+v", sent)
 	}
 	mu.Unlock()
 
-	// 5. /link automatically deletes the user's message so tokens never linger in chat
+	// 5. /link auto-deletes secret message
 	b.safeHandleMessage(context.Background(), &tgMessage{
 		MessageID: 99,
 		From:      &tgUser{ID: 42},
@@ -257,7 +236,7 @@ func TestMockTelegramAPIAndSafety(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 6. Callback query and message panics (e.g. nil queries) are recovered safely
+	// 6. Panic safety in workers
 	b.safeHandleMessage(context.Background(), &tgMessage{
 		MessageID: 12,
 		From:      &tgUser{ID: 42},
@@ -268,6 +247,6 @@ func TestMockTelegramAPIAndSafety(t *testing.T) {
 		ID:      "cb1",
 		From:    &tgUser{ID: 42},
 		Message: &tgMessage{MessageID: 12, Chat: tgChat{ID: 42, Type: "private"}},
-		Data:    "nav:spaces",
+		Data:    "del:abc123",
 	})
 }

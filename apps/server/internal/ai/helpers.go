@@ -46,7 +46,7 @@ func cleanTagList(tags []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(tags))
 	for _, t := range tags {
-		c := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(t, "#")))
+		c := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
 		if c != "" && !seen[c] {
 			seen[c] = true
 			out = append(out, c)

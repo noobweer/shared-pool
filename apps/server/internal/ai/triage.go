@@ -111,10 +111,9 @@ func (s *Service) triageWithGemini(
 
 func triageHeuristic(inboxItems []db.Item, targets []db.ListWritableSpacesForUserRow) []TriageSuggestion {
 	findSpace := func(keywords ...string) db.ListWritableSpacesForUserRow {
-		for _, sp := range targets {
-			lower := strings.ToLower(sp.Name)
-			for _, kw := range keywords {
-				if strings.Contains(lower, kw) {
+		for _, kw := range keywords {
+			for _, sp := range targets {
+				if strings.Contains(strings.ToLower(sp.Name), kw) {
 					return sp
 				}
 			}

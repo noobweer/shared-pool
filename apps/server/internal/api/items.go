@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/shortid"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type ListItemsInput struct {
@@ -130,84 +129,27 @@ func (s *Server) registerItems(api huma.API) {
 			return nil, err
 		}
 
-		extracted, err := s.Extractor.Extract(ctx, input.Body.URL)
-		if err != nil {
-			return nil, huma.Error400BadRequest("invalid url", err)
-		}
-
-		if !input.Body.Force {
-			canon := extracted.CanonicalURL
-			if existing, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
-				UserID:       u.ID,
-				CanonicalUrl: &canon,
-			}); err == nil {
-				out := &ItemOutput{}
-				out.Body.Duplicate = true
-				out.Body.Item = dupRowToDTO(existing)
-				return out, nil
-			}
-		}
-
-		sid := shortid.New(6)
-		var mediaPath, thumbPath string
-		var mediaW, mediaH int32
-		if extracted.ImageURL != "" {
-			if rc, err := s.Extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL); err == nil {
-				if stored, err := s.Media.SaveImage(sid, rc); err == nil {
-					mediaPath = stored.MediaPath
-					thumbPath = stored.ThumbPath
-					mediaW = int32(stored.Width)
-					mediaH = int32(stored.Height)
-				}
-				rc.Close()
-			}
-		}
-
-		title := strings.TrimSpace(input.Body.Title)
-		if title == "" {
-			title = extracted.Title
-		}
-		summary := extracted.Summary
-		if extracted.Kind == "youtube" {
-			summary = ""
-		}
-
-		rawMetaBytes, _ := json.Marshal(extracted.RawMeta)
-		urlPtr := &extracted.URL
-		canonPtr := &extracted.CanonicalURL
-
-		created, err := s.Queries.CreateItem(ctx, db.CreateItemParams{
-			ShortID:          sid,
-			SpaceID:          spaceID,
-			CreatedBy:        u.ID,
-			Kind:             extracted.Kind,
-			Url:              urlPtr,
-			CanonicalUrl:     canonPtr,
-			Domain:           extracted.Domain,
-			Title:            title,
-			AiSummary:        summary,
-			UserNote:         strings.TrimSpace(input.Body.UserNote),
-			Tags:             normalizeTags(input.Body.Tags),
-			MediaPath:        mediaPath,
-			ThumbPath:        thumbPath,
-			MediaWidth:       mediaW,
-			MediaHeight:      mediaH,
-			CanvasPlaced:     false,
-			CanvasW:          280,
-			EnrichmentStatus: "pending",
-			RawMeta:          rawMetaBytes,
+		res, err := s.PoolSvc.IngestURL(ctx, pool.IngestURLInput{
+			UserID:       u.ID,
+			SpaceID:      spaceID,
+			SpaceName:    spaceName,
+			SpaceShortID: spaceShortID,
+			RawURL:       input.Body.URL,
+			Title:        input.Body.Title,
+			UserNote:     input.Body.UserNote,
+			Tags:         input.Body.Tags,
+			Force:        input.Body.Force,
 		})
 		if err != nil {
-			s.Media.Delete(mediaPath, thumbPath)
+			if strings.HasPrefix(err.Error(), "invalid url:") {
+				return nil, huma.Error400BadRequest("invalid url", err)
+			}
 			return nil, huma.Error500InternalServerError("create item", err)
 		}
 
-		if s.AI != nil {
-			s.AI.Wake()
-		}
-
 		out := &ItemOutput{}
-		out.Body.Item = toItemDTO(created, spaceName, spaceShortID)
+		out.Body.Duplicate = res.Duplicate
+		out.Body.Item = toItemDTO(res.Item, res.SpaceName, res.SpaceShortID)
 		return out, nil
 	})
 
@@ -282,7 +224,7 @@ func (s *Server) registerItems(api huma.API) {
 			spaceShortID = sp.ShortID
 		}
 		if input.Body.Tags != nil {
-			params.Tags = normalizeTags(input.Body.Tags)
+			params.Tags = pool.NormalizeTags(input.Body.Tags)
 		}
 
 		updated, err := s.Queries.UpdateItem(ctx, params)
@@ -349,19 +291,6 @@ func (s *Server) registerItems(api huma.API) {
 }
 
 func listRowToDTO(r db.ListItemsRow) ItemDTO {
-	return toItemDTO(db.Item{
-		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
-		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,
-		Domain: r.Domain, Title: r.Title, AiSummary: r.AiSummary, UserNote: r.UserNote,
-		UserNoteEn: r.UserNoteEn, Tags: r.Tags, MediaPath: r.MediaPath, ThumbPath: r.ThumbPath,
-		MediaWidth: r.MediaWidth, MediaHeight: r.MediaHeight, CanvasPlaced: r.CanvasPlaced,
-		CanvasX: r.CanvasX, CanvasY: r.CanvasY, CanvasW: r.CanvasW,
-		EnrichmentStatus: r.EnrichmentStatus, RawMeta: r.RawMeta,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}, r.SpaceName, r.SpaceShortID)
-}
-
-func dupRowToDTO(r db.FindDuplicateByCanonicalURLRow) ItemDTO {
 	return toItemDTO(db.Item{
 		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
 		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,

@@ -10,10 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shared-pool/server/internal/ai"
 	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/extract"
 	"github.com/shared-pool/server/internal/media"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 const (
@@ -28,24 +27,22 @@ type Bot struct {
 	apiBase       string
 	publicBaseURL string
 	queries       *db.Queries
-	extractor     *extract.Extractor
+	poolSvc       *pool.Service
 	media         *media.Store
-	ai            *ai.Service
 	pollClient    *http.Client
 	apiClient     *http.Client
 	userLimiter   *userRateLimiter
 	linkLimiter   *userRateLimiter
 }
 
-func New(token string, q *db.Queries, ext *extract.Extractor, m *media.Store, aiSvc *ai.Service) *Bot {
+func New(token string, q *db.Queries, poolSvc *pool.Service, m *media.Store) *Bot {
 	pollClient, apiClient := newTelegramHTTPClients()
 	return &Bot{
 		token:       strings.TrimSpace(token),
 		apiBase:     defaultTelegramAPI,
 		queries:     q,
-		extractor:   ext,
+		poolSvc:     poolSvc,
 		media:       m,
-		ai:          aiSvc,
 		pollClient:  pollClient,
 		apiClient:   apiClient,
 		userLimiter: newUserRateLimiter(20, time.Minute),
@@ -53,7 +50,7 @@ func New(token string, q *db.Queries, ext *extract.Extractor, m *media.Store, ai
 	}
 }
 
-// SetPublicBaseURL configures the web app base URL for optional "Open in Pool" HTTPS buttons.
+// SetPublicBaseURL configures the web app base URL for optional "Open" HTTPS buttons.
 func (b *Bot) SetPublicBaseURL(raw string) {
 	b.publicBaseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
 }
@@ -77,7 +74,7 @@ func (b *Bot) sanitizeErr(err error) string {
 }
 
 // Start runs long-polling with dedicated fast (callbacks & commands) and ingest (media/URL)
-// worker pools so slow downloads from one user never stall inline buttons for other users.
+// worker pools so slow downloads from one user never stall replies for other users.
 func (b *Bot) Start(ctx context.Context) {
 	if b.token == "" {
 		slog.Info("telegram bot idle (TELEGRAM_BOT_TOKEN not set)")

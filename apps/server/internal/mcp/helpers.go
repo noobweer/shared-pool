@@ -154,17 +154,6 @@ func clampLimit(v, def, maxVal int32) int32 {
 	return v
 }
 
-func cleanTags(in []string) []string {
-	tags := make([]string, 0, len(in))
-	for _, t := range in {
-		c := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
-		if c != "" {
-			tags = append(tags, c)
-		}
-	}
-	return tags
-}
-
 func rowToItem(
 	id uuid.UUID, shortID string, spaceID uuid.UUID, sectionID uuid.NullUUID, createdBy uuid.UUID,
 	kind string, url, canonicalURL *string, domain, title, aiSummary, userNote, userNoteEN string,

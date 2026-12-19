@@ -23,6 +23,7 @@ import (
 	"github.com/shared-pool/server/internal/extract"
 	poolmcp "github.com/shared-pool/server/internal/mcp"
 	"github.com/shared-pool/server/internal/media"
+	"github.com/shared-pool/server/internal/pool"
 	"github.com/shared-pool/server/internal/telegram"
 )
 
@@ -39,12 +40,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := db.ConnectAndMigrate(ctx, cfg.DatabaseURL)
+	dbPool, err := db.ConnectAndMigrate(ctx, cfg.DatabaseURL)
 	if err != nil {
 		slog.Error("database init failed", "err", err)
 		os.Exit(1)
 	}
-	defer pool.Close()
+	defer dbPool.Close()
 
 	mediaStore, err := media.NewStore(cfg.MediaDir)
 	if err != nil {
@@ -52,10 +53,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	queries := dbqueries.New(pool)
+	queries := dbqueries.New(dbPool)
 	aiSvc := ai.NewService(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiEmbeddingModel, mediaStore, queries)
 	ext := extract.New()
-	tgBot := telegram.New(cfg.TelegramBotToken, queries, ext, mediaStore, aiSvc)
+	poolSvc := pool.NewService(queries, ext, mediaStore, aiSvc)
+	tgBot := telegram.New(cfg.TelegramBotToken, queries, poolSvc, mediaStore)
 	tgBot.SetPublicBaseURL(cfg.PublicBaseURL)
 
 	var wg sync.WaitGroup
@@ -74,11 +76,12 @@ func main() {
 	}()
 
 	srv := &api.Server{
-		Pool:          pool,
+		Pool:          dbPool,
 		Queries:       queries,
 		Extractor:     ext,
 		Media:         mediaStore,
 		AI:            aiSvc,
+		PoolSvc:       poolSvc,
 		SecureCookies: strings.HasPrefix(strings.ToLower(cfg.PublicBaseURL), "https://"),
 	}
 
@@ -90,6 +93,7 @@ func main() {
 		Extractor: srv.Extractor,
 		Media:     mediaStore,
 		AI:        aiSvc,
+		PoolSvc:   poolSvc,
 	})
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
@@ -101,7 +105,7 @@ func main() {
 
 	authLimiter := auth.NewIPRateLimiter(20, 10)
 	csrfGuardedMux := withSessionCSRFGuard(cfg.PublicBaseURL, mux)
-	handler := withCORS(cfg.PublicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux)))
+	handler := withRecover(withRequestLog(withCORS(cfg.PublicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux)))))
 
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,

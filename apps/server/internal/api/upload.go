@@ -6,8 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/auth"
-	db "github.com/shared-pool/server/internal/db/sqlc"
-	"github.com/shared-pool/server/internal/shortid"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 // registerUploadHandler handles multipart image/screenshot uploads (Ctrl+V, drag-and-drop).
@@ -49,56 +48,36 @@ func (s *Server) registerUploadHandler(mux *http.ServeMux) {
 			return
 		}
 
-		sid := shortid.New(6)
-		stored, err := s.Media.SaveImage(sid, file)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "unsupported or invalid image"})
-			return
-		}
-
-		title := strings.TrimSpace(r.FormValue("title"))
-		if title == "" {
-			title = strings.TrimSpace(header.Filename)
-		}
-		if title == "" {
-			title = "Image " + sid
-		}
-		note := strings.TrimSpace(r.FormValue("user_note"))
-		tags := []string{}
+		var tags []string
 		if rawTags := strings.TrimSpace(r.FormValue("tags")); rawTags != "" {
-			tags = normalizeTags(strings.Split(rawTags, ","))
+			tags = strings.Split(rawTags, ",")
 		}
 
-		created, err := s.Queries.CreateItem(ctx, db.CreateItemParams{
-			ShortID:          sid,
-			SpaceID:          spaceID,
-			CreatedBy:        u.ID,
-			Kind:             "image",
-			Domain:           "upload",
-			Title:            title,
-			UserNote:         note,
-			Tags:             tags,
-			MediaPath:        stored.MediaPath,
-			ThumbPath:        stored.ThumbPath,
-			MediaWidth:       int32(stored.Width),
-			MediaHeight:      int32(stored.Height),
-			CanvasPlaced:     false,
-			CanvasW:          280,
-			EnrichmentStatus: "pending",
-			RawMeta:          []byte(`{}`),
+		res, err := s.PoolSvc.IngestImage(ctx, pool.IngestImageInput{
+			UserID:        u.ID,
+			SpaceID:       spaceID,
+			SpaceName:     spaceName,
+			SpaceShortID:  spaceShortID,
+			Domain:        "upload",
+			Title:         r.FormValue("title"),
+			FallbackTitle: header.Filename,
+			UserNote:      r.FormValue("user_note"),
+			Tags:          tags,
+			Body:          file,
 		})
 		if err != nil {
-			s.Media.Delete(stored.MediaPath, stored.ThumbPath)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"detail": "failed to save item"})
+			status := http.StatusInternalServerError
+			detail := "failed to save item"
+			if strings.HasPrefix(err.Error(), "invalid image:") {
+				status = http.StatusBadRequest
+				detail = "unsupported or invalid image"
+			}
+			writeJSON(w, status, map[string]string{"detail": detail})
 			return
-		}
-
-		if s.AI != nil {
-			s.AI.Wake()
 		}
 
 		writeJSON(w, http.StatusCreated, map[string]any{
-			"item": toItemDTO(created, spaceName, spaceShortID),
+			"item": toItemDTO(res.Item, res.SpaceName, res.SpaceShortID),
 		})
 	})
 }
