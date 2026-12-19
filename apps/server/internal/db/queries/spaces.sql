@@ -65,3 +65,8 @@ WHERE space_id = $1 AND (media_path <> '' OR thumb_path <> '');
 -- name: DeleteSpace :execrows
 DELETE FROM spaces
 WHERE id = $1 AND owner_id = $2 AND is_inbox = FALSE;
+
+-- name: ListSpaceAudience :many
+SELECT owner_id AS user_id FROM spaces WHERE id = $1
+UNION
+SELECT user_id FROM space_members WHERE space_id = $1;

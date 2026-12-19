@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/shortid"
 )
 
@@ -147,6 +148,7 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("create section", err)
 		}
+		s.publishSpaceEvent(ctx, row.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: row.SpaceID.String()})
 		out := &SectionOutput{}
 		out.Body.Section = toSectionDTO(row)
 		return out, nil
@@ -180,6 +182,7 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("update section", err)
 		}
+		s.publishSpaceEvent(ctx, row.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: row.SpaceID.String()})
 		out := &SectionOutput{}
 		out.Body.Section = toSectionDTO(row)
 		return out, nil
@@ -204,6 +207,7 @@ func (s *Server) registerCanvas(api huma.API) {
 		if err := s.Queries.DeleteSectionScoped(ctx, db.DeleteSectionScopedParams{ID: sec.ID, SpaceID: sec.SpaceID}); err != nil {
 			return nil, huma.Error500InternalServerError("delete section", err)
 		}
+		s.publishSpaceEvent(ctx, sec.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: sec.SpaceID.String()})
 		return &struct{}{}, nil
 	})
 
@@ -225,6 +229,7 @@ func (s *Server) registerCanvas(api huma.API) {
 		q := s.Queries.WithTx(tx)
 
 		out := &BatchCanvasOutput{}
+		touchedSpaces := make(map[uuid.UUID]struct{})
 		for _, m := range input.Body.Items {
 			item, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: m.ID, UserID: u.ID})
 			if err != nil {
@@ -251,6 +256,7 @@ func (s *Server) registerCanvas(api huma.API) {
 				CanvasW:      w,
 			}); err == nil {
 				out.Body.UpdatedItems++
+				touchedSpaces[item.SpaceID] = struct{}{}
 			}
 		}
 		for _, sm := range input.Body.Sections {
@@ -268,10 +274,14 @@ func (s *Server) registerCanvas(api huma.API) {
 				Height:  &h,
 			}); err == nil {
 				out.Body.UpdatedSections++
+				touchedSpaces[sec.SpaceID] = struct{}{}
 			}
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, huma.Error500InternalServerError("commit canvas batch", err)
+		}
+		for spID := range touchedSpaces {
+			s.publishSpaceEvent(ctx, spID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: spID.String()})
 		}
 		return out, nil
 	})

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"google.golang.org/genai"
 )
 
@@ -198,6 +199,7 @@ func (s *Service) markBatchFailed(ctx context.Context, items []db.Item) {
 
 func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]db.Item, items []db.Item, results []enrichResultItem) int {
 	handled := make(map[string]bool, len(results))
+	notifiedSpaces := make(map[uuid.UUID]uuid.UUID, len(results))
 	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer writeCancel()
 
@@ -211,14 +213,16 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 		if needsImprovedTitle(orig) {
 			nextTitle = strings.TrimSpace(r.Title)
 		}
-		_ = s.queries.MergeItemEnrichment(writeCtx, db.MergeItemEnrichmentParams{
+		if err := s.queries.MergeItemEnrichment(writeCtx, db.MergeItemEnrichmentParams{
 			ID:               orig.ID,
 			Title:            nextTitle,
 			AiSummary:        strings.TrimSpace(r.Summary),
 			UserNoteEn:       strings.TrimSpace(r.UserNoteEN),
 			Tags:             filterAITags(r.Tags),
 			EnrichmentStatus: "done",
-		})
+		}); err == nil {
+			notifiedSpaces[orig.SpaceID] = orig.CreatedBy
+		}
 	}
 
 	for _, it := range items {
@@ -232,6 +236,13 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 				EnrichmentStatus: "failed",
 			})
 		}
+	}
+
+	for spaceID, ownerID := range notifiedSpaces {
+		events.PublishToSpace(writeCtx, s.queries, s.events, spaceID, ownerID, events.Event{
+			Topic:   events.TopicItemsChanged,
+			SpaceID: spaceID.String(),
+		})
 	}
 	return len(handled)
 }

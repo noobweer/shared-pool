@@ -202,6 +202,32 @@ func (q *Queries) GetSpaceWritableByUser(ctx context.Context, arg GetSpaceWritab
 	return i, err
 }
 
+const listSpaceAudience = `-- name: ListSpaceAudience :many
+SELECT owner_id AS user_id FROM spaces WHERE id = $1
+UNION
+SELECT user_id FROM space_members WHERE space_id = $1
+`
+
+func (q *Queries) ListSpaceAudience(ctx context.Context, id uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listSpaceAudience, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSpaceMediaPaths = `-- name: ListSpaceMediaPaths :many
 SELECT media_path, thumb_path
 FROM items

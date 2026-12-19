@@ -61,8 +61,8 @@ func withRequestLog(next http.Handler) http.Handler {
 		start := time.Now()
 		next.ServeHTTP(rec, r)
 
-		// Skip noisy 200 health checks and static asset hits from info logs.
-		if r.URL.Path == "/api/v1/health" && rec.status < 400 {
+		// Skip noisy 200 health checks, long-lived SSE streams, and static asset hits from info logs.
+		if (r.URL.Path == "/api/v1/health" || r.URL.Path == "/api/v1/events") && rec.status < 400 {
 			return
 		}
 		attrs := []any{

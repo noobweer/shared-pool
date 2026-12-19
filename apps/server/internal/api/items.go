@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/pool"
 )
 
@@ -231,6 +232,15 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("update item", err)
 		}
+		ev := events.Event{Topic: events.TopicItemsChanged, SpaceID: updated.SpaceID.String(), ItemID: updated.ID.String()}
+		s.publishSpaceEvent(ctx, updated.SpaceID, u.ID, ev)
+		if updated.SpaceID != existing.SpaceID {
+			s.publishSpaceEvent(ctx, existing.SpaceID, u.ID, events.Event{
+				Topic:   events.TopicItemsChanged,
+				SpaceID: existing.SpaceID.String(),
+				ItemID:  updated.ID.String(),
+			})
+		}
 		out := &ItemOutput{}
 		out.Body.Item = toItemDTO(updated, spaceName, spaceShortID)
 		return out, nil
@@ -256,6 +266,11 @@ func (s *Server) registerItems(api huma.API) {
 			return nil, huma.Error500InternalServerError("delete item", err)
 		}
 		s.Media.Delete(existing.MediaPath, existing.ThumbPath)
+		s.publishSpaceEvent(ctx, existing.SpaceID, u.ID, events.Event{
+			Topic:   events.TopicItemsChanged,
+			SpaceID: existing.SpaceID.String(),
+			ItemID:  existing.ID.String(),
+		})
 		return &struct{}{}, nil
 	})
 

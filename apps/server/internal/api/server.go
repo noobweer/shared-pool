@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shared-pool/server/internal/ai"
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/extract"
 	"github.com/shared-pool/server/internal/media"
 	"github.com/shared-pool/server/internal/pool"
@@ -25,6 +26,7 @@ type Server struct {
 	Media         *media.Store
 	AI            *ai.Service
 	PoolSvc       *pool.Service
+	Events        *events.Broker
 	SecureCookies bool
 }
 
@@ -42,6 +44,7 @@ func NewHumaAPI(mux *http.ServeMux, s *Server) huma.API {
 	s.registerCanvas(api)
 	s.registerAI(api)
 	s.registerUploadHandler(mux)
+	s.registerEventsHandler(mux)
 
 	return api
 }

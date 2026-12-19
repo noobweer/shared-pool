@@ -10,6 +10,7 @@ import (
 	"github.com/shared-pool/server/internal/ai"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/shortid"
 )
 
@@ -181,8 +182,10 @@ func (s *Server) registerAI(api huma.API) {
 		q := s.Queries.WithTx(tx)
 
 		out := &ApplyTriageOutput{}
+		touchedSpaces := make(map[uuid.UUID]struct{})
 		for _, mv := range input.Body.Moves {
-			if _, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: mv.ItemID, UserID: u.ID}); err != nil {
+			orig, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: mv.ItemID, UserID: u.ID})
+			if err != nil {
 				continue
 			}
 			if _, err := q.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: mv.TargetSpaceID, UserID: u.ID}); err != nil {
@@ -195,10 +198,15 @@ func (s *Server) registerAI(api huma.API) {
 				CanvasPlaced: false,
 			}); err == nil {
 				out.Body.Moved++
+				touchedSpaces[orig.SpaceID] = struct{}{}
+				touchedSpaces[mv.TargetSpaceID] = struct{}{}
 			}
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, huma.Error500InternalServerError("commit triage", err)
+		}
+		for spID := range touchedSpaces {
+			s.publishSpaceEvent(ctx, spID, u.ID, events.Event{Topic: events.TopicItemsChanged, SpaceID: spID.String()})
 		}
 		return out, nil
 	})
@@ -347,6 +355,8 @@ func (s *Server) registerAI(api huma.API) {
 		if err := tx.Commit(ctx); err != nil {
 			return nil, huma.Error500InternalServerError("commit auto-organize", err)
 		}
+		s.publishSpaceEvent(ctx, input.SpaceID, u.ID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: input.SpaceID.String()})
+		s.publishSpaceEvent(ctx, input.SpaceID, u.ID, events.Event{Topic: events.TopicItemsChanged, SpaceID: input.SpaceID.String()})
 		return out, nil
 	})
 }

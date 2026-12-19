@@ -20,6 +20,7 @@ import (
 	"github.com/shared-pool/server/internal/config"
 	"github.com/shared-pool/server/internal/db"
 	dbqueries "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/extract"
 	poolmcp "github.com/shared-pool/server/internal/mcp"
 	"github.com/shared-pool/server/internal/media"
@@ -54,9 +55,12 @@ func main() {
 	}
 
 	queries := dbqueries.New(dbPool)
+	eventBroker := events.NewBroker()
 	aiSvc := ai.NewService(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiEmbeddingModel, mediaStore, queries)
+	aiSvc.SetEvents(eventBroker)
 	ext := extract.New()
 	poolSvc := pool.NewService(queries, ext, mediaStore, aiSvc)
+	poolSvc.SetEvents(eventBroker)
 	tgBot := telegram.New(cfg.TelegramBotToken, queries, poolSvc, mediaStore)
 	tgBot.SetPublicBaseURL(cfg.PublicBaseURL)
 
@@ -82,6 +86,7 @@ func main() {
 		Media:         mediaStore,
 		AI:            aiSvc,
 		PoolSvc:       poolSvc,
+		Events:        eventBroker,
 		SecureCookies: strings.HasPrefix(strings.ToLower(cfg.PublicBaseURL), "https://"),
 	}
 
@@ -124,6 +129,7 @@ func main() {
 	}()
 
 	<-ctx.Done()
+	eventBroker.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/shortid"
 )
 
@@ -121,6 +122,7 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error500InternalServerError("create space", err)
 		}
+		s.publishUserEvent(u.ID, events.Event{Topic: events.TopicSpacesChanged, SpaceID: row.ID.String()})
 		out := &SpaceOutput{}
 		out.Body.Space = toSpaceDTO(row)
 		return out, nil
@@ -147,6 +149,7 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error404NotFound("space not found")
 		}
+		s.publishSpaceEvent(ctx, row.ID, u.ID, events.Event{Topic: events.TopicSpacesChanged, SpaceID: row.ID.String()})
 		out := &SpaceOutput{}
 		out.Body.Space = toSpaceDTO(row)
 		return out, nil
@@ -164,6 +167,7 @@ func (s *Server) registerSpaces(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
+		audience, _ := s.Queries.ListSpaceAudience(ctx, input.ID)
 		mediaPaths, _ := s.Queries.ListSpaceMediaPaths(ctx, input.ID)
 		deleted, err := s.Queries.DeleteSpace(ctx, db.DeleteSpaceParams{ID: input.ID, OwnerID: u.ID})
 		if err != nil {
@@ -174,6 +178,12 @@ func (s *Server) registerSpaces(api huma.API) {
 		}
 		for _, p := range mediaPaths {
 			s.Media.Delete(p.MediaPath, p.ThumbPath)
+		}
+		if s.Events != nil {
+			if len(audience) == 0 {
+				audience = []uuid.UUID{u.ID}
+			}
+			s.Events.Publish(audience, events.Event{Topic: events.TopicSpacesChanged, SpaceID: input.ID.String()})
 		}
 		return &struct{}{}, nil
 	})

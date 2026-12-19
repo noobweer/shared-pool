@@ -9,6 +9,7 @@ import (
 	"time"
 
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/media"
 	"google.golang.org/genai"
 )
@@ -19,6 +20,7 @@ type Service struct {
 	embeddingModel string
 	media          *media.Store
 	queries        *db.Queries
+	events         events.Publisher
 
 	wakeCh    chan struct{}
 	mu        sync.RWMutex
@@ -38,6 +40,10 @@ func NewService(apiKey, model, embeddingModel string, mediaStore *media.Store, q
 		queries:        queries,
 		wakeCh:         make(chan struct{}, 1),
 	}
+}
+
+func (s *Service) SetEvents(pub events.Publisher) {
+	s.events = pub
 }
 
 func (s *Service) Configured() bool {

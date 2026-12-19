@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/ai"
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/extract"
 	"github.com/shared-pool/server/internal/media"
 	"github.com/shared-pool/server/internal/shortid"
@@ -22,6 +23,7 @@ type Service struct {
 	Extractor *extract.Extractor
 	Media     *media.Store
 	AI        *ai.Service
+	Events    events.Publisher
 }
 
 func NewService(q *db.Queries, ext *extract.Extractor, m *media.Store, aiSvc *ai.Service) *Service {
@@ -31,6 +33,10 @@ func NewService(q *db.Queries, ext *extract.Extractor, m *media.Store, aiSvc *ai
 		Media:     m,
 		AI:        aiSvc,
 	}
+}
+
+func (s *Service) SetEvents(pub events.Publisher) {
+	s.Events = pub
 }
 
 type IngestURLInput struct {
@@ -147,6 +153,11 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 	if s.AI != nil {
 		s.AI.Wake()
 	}
+	events.PublishToSpace(ctx, s.Queries, s.Events, created.SpaceID, in.UserID, events.Event{
+		Topic:   events.TopicItemsChanged,
+		SpaceID: created.SpaceID.String(),
+		ItemID:  created.ID.String(),
+	})
 
 	return &IngestResult{
 		Item:         created,
@@ -212,6 +223,11 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 	if s.AI != nil {
 		s.AI.Wake()
 	}
+	events.PublishToSpace(ctx, s.Queries, s.Events, created.SpaceID, in.UserID, events.Event{
+		Topic:   events.TopicItemsChanged,
+		SpaceID: created.SpaceID.String(),
+		ItemID:  created.ID.String(),
+	})
 
 	return &IngestResult{
 		Item:         created,
