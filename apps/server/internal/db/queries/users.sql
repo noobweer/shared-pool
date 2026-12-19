@@ -12,6 +12,12 @@ SELECT * FROM users WHERE LOWER(email) = LOWER($1);
 -- name: GetUserByID :one
 SELECT * FROM users WHERE id = $1;
 
+-- name: UpdateUserDisplayName :one
+UPDATE users
+SET display_name = $2, updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
 -- name: CreateSession :one
 INSERT INTO sessions (token_hash, user_id, expires_at)
 VALUES ($1, $2, $3)
@@ -54,6 +60,10 @@ SELECT * FROM invites
 WHERE created_by = $1
 ORDER BY created_at DESC
 LIMIT 20;
+
+-- name: DeleteInvite :execrows
+DELETE FROM invites
+WHERE code = $1 AND created_by = $2;
 
 -- name: CreateAPIToken :one
 INSERT INTO api_tokens (user_id, name, token_hash, prefix)

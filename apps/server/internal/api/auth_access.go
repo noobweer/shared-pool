@@ -200,4 +200,32 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		}
 		return out, nil
 	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-invite",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/auth/invites/{code}",
+		Tags:        []string{"Auth"},
+	}, func(ctx context.Context, input *struct {
+		Code string `path:"code"`
+	}) (*struct{}, error) {
+		u, err := auth.RequireUser(ctx)
+		if err != nil {
+			return nil, huma.Error401Unauthorized("authentication required")
+		}
+		if u.Role != "owner" {
+			return nil, huma.Error403Forbidden("only owner can delete invites")
+		}
+		deleted, err := s.Queries.DeleteInvite(ctx, db.DeleteInviteParams{
+			Code:      strings.TrimSpace(input.Code),
+			CreatedBy: u.ID,
+		})
+		if err != nil {
+			return nil, huma.Error500InternalServerError("delete invite", err)
+		}
+		if deleted == 0 {
+			return nil, huma.Error404NotFound("invite not found")
+		}
+		return &struct{}{}, nil
+	})
 }

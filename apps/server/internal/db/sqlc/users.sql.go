@@ -195,6 +195,24 @@ func (q *Queries) DeleteExpiredSessions(ctx context.Context) error {
 	return err
 }
 
+const deleteInvite = `-- name: DeleteInvite :execrows
+DELETE FROM invites
+WHERE code = $1 AND created_by = $2
+`
+
+type DeleteInviteParams struct {
+	Code      string    `json:"code"`
+	CreatedBy uuid.UUID `json:"created_by"`
+}
+
+func (q *Queries) DeleteInvite(ctx context.Context, arg DeleteInviteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteInvite, arg.Code, arg.CreatedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteSession = `-- name: DeleteSession :exec
 DELETE FROM sessions WHERE token_hash = $1
 `
@@ -433,4 +451,32 @@ UPDATE users SET telegram_user_id = NULL, updated_at = NOW() WHERE id = $1
 func (q *Queries) UnlinkTelegramUser(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, unlinkTelegramUser, id)
 	return err
+}
+
+const updateUserDisplayName = `-- name: UpdateUserDisplayName :one
+UPDATE users
+SET display_name = $2, updated_at = NOW()
+WHERE id = $1
+RETURNING id, email, password_hash, display_name, role, telegram_user_id, created_at, updated_at
+`
+
+type UpdateUserDisplayNameParams struct {
+	ID          uuid.UUID `json:"id"`
+	DisplayName string    `json:"display_name"`
+}
+
+func (q *Queries) UpdateUserDisplayName(ctx context.Context, arg UpdateUserDisplayNameParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserDisplayName, arg.ID, arg.DisplayName)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.DisplayName,
+		&i.Role,
+		&i.TelegramUserID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

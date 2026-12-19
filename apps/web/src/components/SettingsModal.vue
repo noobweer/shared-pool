@@ -25,6 +25,7 @@ import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarCopyLinear from '~icons/solar/copy-linear'
 import SolarKeyLinear from '~icons/solar/key-linear'
 import SolarLogout2Linear from '~icons/solar/logout-2-linear'
+import SolarPenLinear from '~icons/solar/pen-linear'
 import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
 
 const props = defineProps<{
@@ -55,6 +56,10 @@ const loading = ref(false)
 const unlinkingTelegram = ref(false)
 const tokenToRevoke = ref<APIToken | null>(null)
 const revoking = ref(false)
+const editingName = ref(false)
+const nameDraft = ref('')
+const savingName = ref(false)
+const deletingInviteCode = ref<string | null>(null)
 
 async function loadData() {
   const [tokRes, invRes, aiRes] = await Promise.all([
@@ -72,10 +77,41 @@ watch(
   (isOpen) => {
     if (isOpen) {
       revealedToken.value = ''
+      editingName.value = false
       loadData()
     }
   },
 )
+
+function startEditName() {
+  nameDraft.value = props.user.display_name
+  editingName.value = true
+}
+
+async function saveDisplayName() {
+  const next = nameDraft.value.trim()
+  if (!next || next === props.user.display_name) {
+    editingName.value = false
+    return
+  }
+  savingName.value = true
+  try {
+    const { data, error } = await api.PATCH('/api/v1/auth/me', {
+      body: { display_name: next },
+    })
+    if (error || !data) {
+      toast.error('Failed to update name')
+      return
+    }
+    emit('userUpdated', data.user)
+    editingName.value = false
+    toast.success('Name updated')
+  } catch {
+    toast.error('Network error updating name')
+  } finally {
+    savingName.value = false
+  }
+}
 
 async function createToken() {
   if (!newTokenName.value.trim()) return
@@ -137,6 +173,16 @@ async function unlinkTelegram() {
   }
 }
 
+function inviteLink(code: string): string {
+  return `${window.location.origin}/?invite=${encodeURIComponent(code)}`
+}
+
+function inviteStatus(inv: Invite): 'Used' | 'Expired' | 'Active' {
+  if (inv.used_at) return 'Used'
+  if (new Date(inv.expires_at).getTime() <= Date.now()) return 'Expired'
+  return 'Active'
+}
+
 async function createInvite() {
   const { data, error } = await api.POST('/api/v1/auth/invites')
   if (error || !data) {
@@ -144,8 +190,28 @@ async function createInvite() {
     return
   }
   invites.value.unshift(data.invite)
-  await copy(data.invite.code)
-  toast.success(`Invite copied: ${data.invite.code}`)
+  await copy(inviteLink(data.invite.code))
+  toast.success('Invite link copied')
+}
+
+async function deleteInvite(code: string) {
+  if (deletingInviteCode.value) return
+  deletingInviteCode.value = code
+  try {
+    const { error } = await api.DELETE('/api/v1/auth/invites/{code}', {
+      params: { path: { code } },
+    })
+    if (error) {
+      toast.error('Failed to delete invite')
+      return
+    }
+    invites.value = invites.value.filter((i) => i.code !== code)
+    toast.success('Invite removed')
+  } catch {
+    toast.error('Network error deleting invite')
+  } finally {
+    deletingInviteCode.value = null
+  }
 }
 
 async function handleLogout() {
@@ -241,7 +307,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                   {{ aiStatus.configured ? 'Connected' : 'API key not set (.env)' }}
                 </div>
                 <div class="font-mono text-[11px] text-[var(--fg-muted)]">
-                  {{ aiStatus.model || 'gemini-2.5-flash-lite' }}
+                  {{ aiStatus.model || 'gemini-flash-lite-latest' }}
                 </div>
               </div>
               <span
@@ -392,39 +458,51 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
 
           <!-- Friend Invites (Owner only) -->
           <section v-if="user.role === 'owner'">
-            <div class="mb-2 flex items-center justify-between">
+            <div class="mb-1.5 flex items-center justify-between">
               <h3 class="text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]">
                 Friend Invites
               </h3>
               <button
                 type="button"
-                class="pressable cursor-pointer rounded-md bg-[var(--bg-subtle)] px-2 py-1 text-[11.5px] font-medium hover:bg-[var(--bg-hover)]"
+                class="pressable cursor-pointer rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium hover:bg-[var(--bg-hover)]"
                 @click="createInvite"
               >
-                Generate code
+                Generate link
               </button>
             </div>
+            <p class="mb-2 text-[11.5px] text-[var(--fg-muted)]">
+              Share an invite link so a friend can create an account.
+            </p>
             <div v-if="invites.length > 0" class="space-y-1">
               <div
-                v-for="inv in invites.slice(0, 5)"
+                v-for="inv in invites.slice(0, 8)"
                 :key="inv.code"
                 class="flex items-center justify-between rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px]"
               >
                 <code class="font-mono text-[11.5px]">{{ inv.code }}</code>
-                <div class="flex items-center gap-2">
-                  <span class="text-[11px] text-[var(--fg-muted)]">
-                    {{ inv.used_at ? 'Used' : 'Active' }}
+                <div class="flex items-center gap-1">
+                  <span class="mr-1 text-[11px] text-[var(--fg-muted)]">
+                    {{ inviteStatus(inv) }}
                   </span>
                   <IconButton
-                    v-if="!inv.used_at"
-                    label="Copy invite code"
+                    v-if="inviteStatus(inv) === 'Active'"
+                    label="Copy invite link"
                     size="sm"
                     @click="
-                      copy(inv.code);
-                      toast.success('Invite copied')
+                      copy(inviteLink(inv.code));
+                      toast.success('Invite link copied')
                     "
                   >
-                    <SolarCopyLinear class="size-3.5" />
+                    <SolarCopyLinear aria-hidden="true" class="size-3.5" />
+                  </IconButton>
+                  <IconButton
+                    label="Delete invite"
+                    size="sm"
+                    danger
+                    :disabled="deletingInviteCode === inv.code"
+                    @click="deleteInvite(inv.code)"
+                  >
+                    <SolarTrashBinMinimalisticLinear aria-hidden="true" class="size-3.5" />
                   </IconButton>
                 </div>
               </div>
@@ -433,15 +511,43 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
 
           <!-- Account -->
           <section
-            class="flex items-center justify-between border-t border-[var(--border-hair)] pt-4"
+            class="flex items-center justify-between gap-3 border-t border-[var(--border-hair)] pt-4"
           >
-            <div class="text-[12px]">
-              <div class="font-medium">{{ user.display_name }}</div>
-              <div class="text-[var(--fg-muted)]">{{ user.email }}</div>
+            <div class="min-w-0 flex-1 text-[12px]">
+              <form
+                v-if="editingName"
+                class="flex items-center gap-1.5"
+                @submit.prevent="saveDisplayName"
+              >
+                <label for="settings-display-name" class="sr-only">Display name</label>
+                <input
+                  id="settings-display-name"
+                  v-model="nameDraft"
+                  type="text"
+                  maxlength="64"
+                  required
+                  class="sp-field h-7 min-w-0 flex-1 rounded-lg px-2 text-[12.5px] font-medium"
+                  @keydown.esc.stop="editingName = false"
+                />
+                <button
+                  type="submit"
+                  :disabled="savingName || !nameDraft.trim()"
+                  class="pressable sp-active-pill h-7 shrink-0 cursor-pointer rounded-lg px-2.5 text-[11.5px] font-medium disabled:opacity-50"
+                >
+                  {{ savingName ? '…' : 'Save' }}
+                </button>
+              </form>
+              <div v-else class="flex items-center gap-1">
+                <span class="truncate font-medium">{{ user.display_name }}</span>
+                <IconButton label="Rename account" size="sm" @click="startEditName">
+                  <SolarPenLinear aria-hidden="true" class="size-3.5" />
+                </IconButton>
+              </div>
+              <div class="truncate text-[var(--fg-muted)]">{{ user.email }}</div>
             </div>
             <button
               type="button"
-              class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-3 text-[12px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)]"
+              class="pressable flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-3 text-[12px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)]"
               @click="handleLogout"
             >
               <SolarLogout2Linear class="size-3.5" />

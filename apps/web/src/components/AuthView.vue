@@ -12,11 +12,18 @@ const emit = defineEmits<{
   authenticated: [user: User]
 }>()
 
-const mode = ref<'setup' | 'login' | 'invite'>(props.initialized ? 'login' : 'setup')
+const initialInvite =
+  typeof window !== 'undefined'
+    ? (new URLSearchParams(window.location.search).get('invite')?.trim() ?? '')
+    : ''
+
+const mode = ref<'setup' | 'login' | 'invite'>(
+  !props.initialized ? 'setup' : initialInvite ? 'invite' : 'login',
+)
 const email = ref('')
 const password = ref('')
 const displayName = ref('')
-const inviteCode = ref('')
+const inviteCode = ref(initialInvite)
 const loading = ref(false)
 const error = ref('')
 
@@ -48,6 +55,9 @@ async function submit() {
         error.value = (err as { detail?: string })?.detail || 'Setup failed'
         return
       }
+      if (initialInvite && typeof window !== 'undefined') {
+        window.history.replaceState({}, '', window.location.pathname)
+      }
       emit('authenticated', data.user)
     } else if (mode.value === 'invite') {
       const { data, error: err } = await api.POST('/api/v1/auth/register', {
@@ -62,6 +72,9 @@ async function submit() {
         error.value = (err as { detail?: string })?.detail || 'Registration failed'
         return
       }
+      if (initialInvite && typeof window !== 'undefined') {
+        window.history.replaceState({}, '', window.location.pathname)
+      }
       emit('authenticated', data.user)
     } else {
       const { data, error: err } = await api.POST('/api/v1/auth/login', {
@@ -73,6 +86,9 @@ async function submit() {
       if (err || !data) {
         error.value = (err as { detail?: string })?.detail || 'Invalid credentials'
         return
+      }
+      if (initialInvite && typeof window !== 'undefined') {
+        window.history.replaceState({}, '', window.location.pathname)
       }
       emit('authenticated', data.user)
     }
@@ -214,7 +230,7 @@ async function submit() {
             error = ''
           "
         >
-          {{ mode === 'login' ? 'Have an invite code?' : 'Back to sign in' }}
+          {{ mode === 'login' ? 'Create account with an invite' : 'Back to sign in' }}
         </button>
       </div>
     </div>

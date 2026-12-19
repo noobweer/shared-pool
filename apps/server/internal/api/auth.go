@@ -56,6 +56,12 @@ type MeOutput struct {
 	}
 }
 
+type UpdateMeInput struct {
+	Body struct {
+		DisplayName string `json:"display_name" minLength:"1" maxLength:"64"`
+	}
+}
+
 func (s *Server) createSessionCookie(ctx context.Context, userID uuid.UUID) (http.Cookie, error) {
 	raw, err := auth.GenerateRandomToken(32)
 	if err != nil {
@@ -299,6 +305,32 @@ func (s *Server) registerAuth(api huma.API) {
 		}
 		out := &MeOutput{}
 		out.Body.User = toUserDTO(*u)
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "auth-update-me",
+		Method:      http.MethodPatch,
+		Path:        "/api/v1/auth/me",
+		Tags:        []string{"Auth"},
+	}, func(ctx context.Context, input *UpdateMeInput) (*MeOutput, error) {
+		u, err := auth.RequireUser(ctx)
+		if err != nil {
+			return nil, huma.Error401Unauthorized("authentication required")
+		}
+		name := strings.TrimSpace(input.Body.DisplayName)
+		if name == "" {
+			return nil, huma.Error400BadRequest("display_name cannot be empty")
+		}
+		updated, err := s.Queries.UpdateUserDisplayName(ctx, db.UpdateUserDisplayNameParams{
+			ID:          u.ID,
+			DisplayName: name,
+		})
+		if err != nil {
+			return nil, huma.Error500InternalServerError("update profile", err)
+		}
+		out := &MeOutput{}
+		out.Body.User = toUserDTO(updated)
 		return out, nil
 	})
 }
