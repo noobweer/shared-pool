@@ -2,6 +2,7 @@ package ai
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -17,6 +18,34 @@ func TestStripJSONFencesAndCleanTags(t *testing.T) {
 	gotTags := cleanTagList([]string{" #UI ", "ui", "Design-System", "", "#design-system"})
 	if !slices.Equal(gotTags, []string{"ui", "design-system"}) {
 		t.Fatalf("cleanTagList = %v", gotTags)
+	}
+
+	gotAI := filterAITags([]string{"authentication", "minimalist-ui", "minimalist", "ui-ux", "web-design", "login-page", "split-screen"})
+	if !slices.Equal(gotAI, []string{"auth", "minimal", "login", "split-screen"}) {
+		t.Fatalf("filterAITags = %v", gotAI)
+	}
+}
+
+func TestBuildEnrichPartsIncludesExistingVocabularyAndNeedsImprovedTitle(t *testing.T) {
+	svc := &Service{}
+	items := []db.Item{
+		{
+			ID:     uuid.New(),
+			Kind:   "pinterest",
+			Domain: "pinterest.com",
+			Title:  "Welcome back email | Welcome email ui, Login page desktop, Login page design website layout ideas",
+		},
+	}
+	if !needsImprovedTitle(items[0]) {
+		t.Fatal("expected SEO-stuffed Pinterest title to be marked for improvement")
+	}
+	if needsImprovedTitle(db.Item{Kind: "pinterest", Title: "Split-Screen Pixel Art Login", Domain: "pinterest.com"}) {
+		t.Fatal("expected clean Pinterest title to be preserved")
+	}
+
+	parts := svc.buildEnrichParts(items, []string{"auth", "minimal", "split-screen"})
+	if len(parts) == 0 || !strings.Contains(parts[0].Text, "Existing library tags") || !strings.Contains(parts[0].Text, "split-screen") {
+		t.Fatalf("expected existing library tags in prompt, got: %q", parts[0].Text)
 	}
 }
 

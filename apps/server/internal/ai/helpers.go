@@ -47,9 +47,62 @@ func cleanTagList(tags []string) []string {
 	out := make([]string, 0, len(tags))
 	for _, t := range tags {
 		c := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		c = strings.ReplaceAll(c, "_", "-")
+		c = strings.ReplaceAll(c, " ", "-")
 		if c != "" && !seen[c] {
 			seen[c] = true
 			out = append(out, c)
+		}
+	}
+	return out
+}
+
+var genericFillerTags = map[string]bool{
+	"ui-ux":       true,
+	"ux-ui":       true,
+	"web-design":  true,
+	"ui-design":   true,
+	"ux-design":   true,
+	"design":      true,
+	"interface":   true,
+	"website":     true,
+	"app":         true,
+	"inspiration": true,
+	"reference":   true,
+	"references":  true,
+}
+
+var canonicalTagAliases = map[string]string{
+	"authentication": "auth",
+	"minimalist":     "minimal",
+	"minimalist-ui":  "minimal",
+	"minimalism":     "minimal",
+	"minimal-ui":     "minimal",
+	"login-page":     "login",
+	"login-screen":   "login",
+	"sign-in":        "login",
+	"signin":         "login",
+	"signup-page":    "signup",
+	"sign-up":        "signup",
+	"sign-up-page":   "signup",
+	"registration":   "signup",
+}
+
+func filterAITags(tags []string) []string {
+	cleaned := cleanTagList(tags)
+	seen := make(map[string]bool, len(cleaned))
+	out := make([]string, 0, min(len(cleaned), 5))
+	for _, t := range cleaned {
+		if canonical, ok := canonicalTagAliases[t]; ok {
+			t = canonical
+		}
+		if genericFillerTags[t] || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+		if len(out) >= 5 {
+			break
 		}
 	}
 	return out
