@@ -11,10 +11,9 @@ import AutoOrganizeModal from '@/components/AutoOrganizeModal.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import CreateSpaceModal from '@/components/CreateSpaceModal.vue'
 import EditSpaceModal from '@/components/EditSpaceModal.vue'
-import FilterBar from '@/components/FilterBar.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
-import ItemCard from '@/components/ItemCard.vue'
 import ItemInspector from '@/components/ItemInspector.vue'
+import LibraryView from '@/components/LibraryView.vue'
 import QuickAddModal from '@/components/QuickAddModal.vue'
 import SettingsModal from '@/components/SettingsModal.vue'
 import SpaceCanvas from '@/components/SpaceCanvas.vue'
@@ -22,9 +21,7 @@ import TopChrome from '@/components/TopChrome.vue'
 import { useTheme } from '@/composables/useTheme'
 import { api, uploadImageItem } from '@/lib/api'
 import { useAppStore } from '@/stores/app'
-import SolarAddCircleLinear from '~icons/solar/add-circle-linear'
 import SolarGalleryAddLinear from '~icons/solar/gallery-add-linear'
-import SolarStarsMinimalisticLinear from '~icons/solar/stars-minimalistic-linear'
 
 const app = useAppStore()
 const queryClient = useQueryClient()
@@ -118,11 +115,7 @@ const tagsQuery = useQuery({
   enabled: computed(() => currentUser.value !== null),
   queryFn: async () => {
     const { data, error } = await api.GET('/api/v1/tags', {
-      params: {
-        query: {
-          space_id: app.activeSpaceId !== 'all' ? app.activeSpaceId : undefined,
-        },
-      },
+      params: { query: { space_id: app.activeSpaceId !== 'all' ? app.activeSpaceId : undefined } },
     })
     if (error) throw error
     return data.tags
@@ -146,12 +139,7 @@ const canvasItemsQuery = useQuery({
   enabled: computed(() => currentUser.value !== null && app.activeSpaceId !== 'all'),
   queryFn: async () => {
     const { data, error } = await api.GET('/api/v1/items', {
-      params: {
-        query: {
-          space_id: app.activeSpaceId,
-          limit: 200,
-        },
-      },
+      params: { query: { space_id: app.activeSpaceId, limit: 200 } },
     })
     if (error) throw error
     return data.items
@@ -163,12 +151,9 @@ const items = computed(() => itemsQuery.data.value ?? [])
 const canvasItems = computed(() => canvasItemsQuery.data.value ?? [])
 const tags = computed(() => tagsQuery.data.value ?? [])
 const sections = computed(() => sectionsQuery.data.value ?? [])
-
 const activeSpace = computed(() => spaces.value.find((s) => s.id === app.activeSpaceId) ?? null)
 const editingSpace = computed(() => spaces.value.find((s) => s.id === app.editingSpaceId) ?? null)
-
 const totalItems = computed(() => spaces.value.reduce((acc, s) => acc + s.item_count, 0))
-
 const hasActiveFilters = computed(
   () => app.activeKind !== 'all' || app.activeTag !== null || app.searchQuery.trim() !== '',
 )
@@ -207,12 +192,9 @@ const fallbackItemQuery = useQuery({
 const selectedItem = computed(() => localSelectedItem.value ?? fallbackItemQuery.data.value ?? null)
 
 function invalidateLibrary() {
-  queryClient.invalidateQueries({ queryKey: ['items'] })
-  queryClient.invalidateQueries({ queryKey: ['canvas-items'] })
-  queryClient.invalidateQueries({ queryKey: ['item'] })
-  queryClient.invalidateQueries({ queryKey: ['spaces'] })
-  queryClient.invalidateQueries({ queryKey: ['tags'] })
-  queryClient.invalidateQueries({ queryKey: ['sections'] })
+  for (const key of ['items', 'canvas-items', 'item', 'spaces', 'tags', 'sections']) {
+    queryClient.invalidateQueries({ queryKey: [key] })
+  }
 }
 
 function handleLogout() {
@@ -233,9 +215,7 @@ function onSpaceCreated(space: Space) {
 }
 
 function onSpaceDeleted(id: string) {
-  if (app.activeSpaceId === id) {
-    app.selectSpace('all')
-  }
+  if (app.activeSpaceId === id) app.selectSpace('all')
   invalidateLibrary()
 }
 
@@ -245,7 +225,6 @@ function isEditableTarget(el: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
 }
 
-// Global keyboard shortcuts (Cmd/Ctrl+K, N)
 useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   if (!currentUser.value) return
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -261,7 +240,6 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   }
 })
 
-// Global Ctrl+V quick capture (URL or screenshot) without ever blocking input paste
 useEventListener(window, 'paste', async (e: ClipboardEvent) => {
   if (!currentUser.value || isEditableTarget(e.target) || app.hasOpenOverlay) return
 
@@ -289,8 +267,7 @@ useEventListener(window, 'paste', async (e: ClipboardEvent) => {
 
 function isExternalFileDrag(e: DragEvent): boolean {
   if (internalDrag) return false
-  const types = Array.from(e.dataTransfer?.types ?? [])
-  return types.includes('Files')
+  return Array.from(e.dataTransfer?.types ?? []).includes('Files')
 }
 
 function handleDragEnter(e: DragEvent) {
@@ -308,12 +285,9 @@ function handleDragOver(e: DragEvent) {
 function handleDragLeave(e: DragEvent) {
   if (!isExternalFileDrag(e)) return
   dragDepth = Math.max(0, dragDepth - 1)
-  if (dragDepth === 0) {
-    dragOverActive.value = false
-  }
+  if (dragDepth === 0) dragOverActive.value = false
 }
 
-// Global drag & drop image upload (strictly external OS files only)
 async function handleDrop(e: DragEvent) {
   dragDepth = 0
   dragOverActive.value = false
@@ -340,22 +314,15 @@ async function handleDrop(e: DragEvent) {
     <Toaster
       position="bottom-right"
       :theme="resolvedTheme"
-      :toast-options="{
-        style: {
-          fontFamily: 'var(--font-sans)',
-          fontSize: '12.5px',
-        },
-      }"
+      :toast-options="{ style: { fontFamily: 'var(--font-sans)', fontSize: '12.5px' } }"
     />
 
-    <!-- Booting skeleton -->
     <div v-if="booting" class="flex min-h-dvh items-center justify-center">
       <div
         class="size-5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--fg-primary)]"
       />
     </div>
 
-    <!-- Server unreachable during boot -->
     <div
       v-else-if="bootError"
       class="flex min-h-dvh flex-col items-center justify-center px-6 text-center"
@@ -375,14 +342,12 @@ async function handleDrop(e: DragEvent) {
       </button>
     </div>
 
-    <!-- Setup / Login -->
     <AuthView
       v-else-if="!currentUser"
       :initialized="initialized"
       @authenticated="onAuthenticated"
     />
 
-    <!-- Main Pool Workspace -->
     <div
       v-else
       class="relative min-h-dvh"
@@ -401,7 +366,6 @@ async function handleDrop(e: DragEvent) {
 
       <TopChrome :spaces="spaces" :total-items="totalItems" />
 
-      <!-- Infinite Canvas Mode -->
       <main
         v-if="app.viewMode === 'canvas' && activeSpace"
         id="pool-main"
@@ -421,137 +385,24 @@ async function handleDrop(e: DragEvent) {
         />
       </main>
 
-      <!-- Library / Masonry Mode -->
-      <template v-else>
-        <FilterBar :tags="tags" />
+      <LibraryView
+        v-else
+        :active-space="activeSpace"
+        :active-space-id="app.activeSpaceId"
+        :spaces="spaces"
+        :items="items"
+        :tags="tags"
+        :selected-item-id="app.selectedItemId"
+        :is-pending="itemsQuery.isPending.value"
+        :is-error="itemsQuery.isError.value"
+        :has-active-filters="hasActiveFilters"
+        @open-item="app.openItem($event)"
+        @open-triage="app.triageOpen = true"
+        @open-quick-add="app.openQuickAdd()"
+        @clear-filters="clearLibraryFilters"
+        @retry="itemsQuery.refetch()"
+      />
 
-        <!-- Inbox AI Triage Bar (shown only when Inbox has items) -->
-        <div
-          v-if="activeSpace?.is_inbox && items.length > 0"
-          class="flex w-full items-center justify-between gap-3 px-4 pb-4 sm:px-6"
-        >
-          <div class="flex items-center gap-2 text-[13px] text-[var(--fg-secondary)]">
-            <span class="font-mono text-[12px] text-[var(--fg-primary)] tabular-nums">{{
-              items.length
-            }}</span>
-            <span>unsorted item(s) in Inbox</span>
-          </div>
-          <button
-            type="button"
-            class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent-tint)] px-3.5 text-[12.5px] font-medium text-[var(--focus-ring)]"
-            @click="app.triageOpen = true"
-          >
-            <SolarStarsMinimalisticLinear aria-hidden="true" class="size-4" />
-            <span>Auto-sort Inbox</span>
-          </button>
-        </div>
-
-        <main id="pool-main" tabindex="-1" class="w-full px-4 focus:outline-none sm:px-6">
-          <h1 class="sr-only">
-            {{
-              app.activeSpaceId === 'all'
-                ? 'All Pool references'
-                : (spaces.find((s) => s.id === app.activeSpaceId)?.name ?? 'Space references')
-            }}
-          </h1>
-
-          <!-- Loading skeletons -->
-          <div
-            v-if="itemsQuery.isPending.value"
-            class="columns-1 gap-4 sm:columns-2 md:columns-3 lg:columns-4 xl:columns-5 2xl:columns-6"
-          >
-            <div
-              v-for="n in 8"
-              :key="n"
-              class="sp-card-surface mb-4 break-inside-avoid overflow-hidden rounded-2xl"
-            >
-              <div
-                class="animate-pulse bg-[var(--bg-subtle)]"
-                :style="{ height: `${160 + (n % 3) * 60}px` }"
-              />
-              <div class="space-y-2 p-3.5">
-                <div class="h-4 w-3/4 animate-pulse rounded bg-[var(--bg-subtle)]" />
-                <div class="h-3 w-1/2 animate-pulse rounded bg-[var(--bg-subtle)]" />
-              </div>
-            </div>
-          </div>
-
-          <!-- Error State -->
-          <div
-            v-else-if="itemsQuery.isError.value"
-            class="mx-auto mt-20 flex max-w-xs flex-col items-center text-center"
-          >
-            <h2 class="text-[14px] font-semibold text-balance">Failed to load references</h2>
-            <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)] text-pretty">
-              Could not fetch items from the server. Check your connection and retry.
-            </p>
-            <button
-              type="button"
-              class="pressable sp-active-pill mt-4 h-9 cursor-pointer rounded-full px-4 text-[12.5px] font-medium"
-              @click="itemsQuery.refetch()"
-            >
-              Retry
-            </button>
-          </div>
-
-          <!-- Masonry Grid -->
-          <div
-            v-else-if="items.length > 0"
-            class="columns-1 gap-4 sm:columns-2 md:columns-3 lg:columns-4 xl:columns-5 2xl:columns-6"
-          >
-            <ItemCard
-              v-for="item in items"
-              :key="item.id"
-              :item="item"
-              :selected="app.selectedItemId === item.id"
-              :show-space="app.activeSpaceId === 'all'"
-              @open="app.openItem($event.id)"
-            />
-          </div>
-
-          <!-- Filtered Zero State -->
-          <div
-            v-else-if="hasActiveFilters"
-            class="mx-auto mt-20 flex max-w-xs flex-col items-center text-center"
-          >
-            <h2 class="text-[14px] font-semibold text-balance">No matching references</h2>
-            <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)] text-pretty">
-              Try adjusting your search query, source category, or tag filter.
-            </p>
-            <button
-              type="button"
-              class="pressable mt-4 h-9 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-4 text-[12.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
-              @click="clearLibraryFilters"
-            >
-              Clear filters
-            </button>
-          </div>
-
-          <!-- Empty State (one clear next action per baseline-ui) -->
-          <div v-else class="mx-auto mt-20 flex max-w-xs flex-col items-center text-center">
-            <div
-              class="mb-3 flex size-11 items-center justify-center rounded-2xl bg-[var(--bg-subtle)] text-[var(--fg-muted)]"
-            >
-              <SolarGalleryAddLinear class="size-5" />
-            </div>
-            <h2 class="text-[14px] font-semibold text-balance">Nothing in this view yet</h2>
-            <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)] text-pretty">
-              Paste any link or screenshot anywhere with <kbd class="sp-kbd">Ctrl+V</kbd>, drag an
-              image in, or add your first reference.
-            </p>
-            <button
-              type="button"
-              class="pressable sp-active-pill mt-4 flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium"
-              @click="app.openQuickAdd()"
-            >
-              <SolarAddCircleLinear class="size-4" />
-              <span>Add reference</span>
-            </button>
-          </div>
-        </main>
-      </template>
-
-      <!-- Drag-and-drop overlay -->
       <div
         v-if="dragOverActive"
         class="pointer-events-none fixed inset-3 z-[var(--z-modal)] flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--focus-ring)] bg-[var(--bg-canvas)]/85 backdrop-blur-xs"
@@ -562,7 +413,6 @@ async function handleDrop(e: DragEvent) {
         </div>
       </div>
 
-      <!-- Overlays & Drawers -->
       <ItemInspector
         :item="selectedItem"
         :spaces="spaces"
