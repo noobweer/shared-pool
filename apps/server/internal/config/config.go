@@ -55,7 +55,7 @@ func Load() Config {
 		SessionSecret:        getEnv("SESSION_SECRET", "dev-secret-change-in-production"),
 		WebDistDir:           getEnv("WEB_DIST_DIR", ""),
 		GeminiAPIKey:         os.Getenv("GEMINI_API_KEY"),
-		GeminiModel:          getEnv("GEMINI_MODEL", "gemini-2.5-flash-lite"),
+		GeminiModel:          getEnv("GEMINI_MODEL", "gemini-flash-lite-latest"),
 		GeminiEmbeddingModel: getEnv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2"),
 		TelegramBotToken:     os.Getenv("TELEGRAM_BOT_TOKEN"),
 	}

@@ -1,10 +1,12 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,13 +31,14 @@ import (
 const defaultTelegramAPI = "https://api.telegram.org"
 
 type Bot struct {
-	token     string
-	apiBase   string
-	queries   *db.Queries
-	extractor *extract.Extractor
-	media     *media.Store
-	ai        *ai.Service
-	client    *http.Client
+	token         string
+	apiBase       string
+	publicBaseURL string
+	queries       *db.Queries
+	extractor     *extract.Extractor
+	media         *media.Store
+	ai            *ai.Service
+	client        *http.Client
 }
 
 func New(token string, q *db.Queries, ext *extract.Extractor, m *media.Store, aiSvc *ai.Service) *Bot {
@@ -50,6 +53,19 @@ func New(token string, q *db.Queries, ext *extract.Extractor, m *media.Store, ai
 	}
 }
 
+// SetPublicBaseURL configures the web app base URL for optional "Open in Pool" HTTPS buttons.
+func (b *Bot) SetPublicBaseURL(raw string) {
+	b.publicBaseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+func (b *Bot) itemWebURL(shortID string) string {
+	// Telegram rejects non-HTTPS / localhost URLs inside inline keyboard url buttons.
+	if !strings.HasPrefix(strings.ToLower(b.publicBaseURL), "https://") {
+		return ""
+	}
+	return b.publicBaseURL + "/?item=" + url.QueryEscape(shortID)
+}
+
 func (b *Bot) sanitizeErr(err error) string {
 	if err == nil {
 		return ""
@@ -60,6 +76,11 @@ func (b *Bot) sanitizeErr(err error) string {
 	return strings.ReplaceAll(err.Error(), b.token, "<redacted>")
 }
 
+type tgJob struct {
+	msg *tgMessage
+	cb  *tgCallbackQuery
+}
+
 func (b *Bot) Start(ctx context.Context) {
 	if b.token == "" {
 		slog.Info("telegram bot idle (TELEGRAM_BOT_TOKEN not set)")
@@ -67,14 +88,23 @@ func (b *Bot) Start(ctx context.Context) {
 	}
 	slog.Info("telegram bot polling started")
 
-	jobs := make(chan *tgMessage, 32)
+	// Register slash-command menu & native Menu button on startup (best-effort).
+	regCtx, regCancel := context.WithTimeout(ctx, 8*time.Second)
+	b.registerCommands(regCtx)
+	regCancel()
+
+	jobs := make(chan tgJob, 32)
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for msg := range jobs {
-				b.safeHandleMessage(ctx, msg)
+			for job := range jobs {
+				if job.msg != nil {
+					b.safeHandleMessage(ctx, job.msg)
+				} else if job.cb != nil {
+					b.safeHandleCallback(ctx, job.cb)
+				}
 			}
 		}()
 	}
@@ -112,7 +142,13 @@ loop:
 			}
 			if u.Message != nil {
 				select {
-				case jobs <- u.Message:
+				case jobs <- tgJob{msg: u.Message}:
+				case <-ctx.Done():
+					break loop
+				}
+			} else if u.CallbackQuery != nil {
+				select {
+				case jobs <- tgJob{cb: u.CallbackQuery}:
 				case <-ctx.Done():
 					break loop
 				}
@@ -135,9 +171,28 @@ func (b *Bot) safeHandleMessage(ctx context.Context, msg *tgMessage) {
 	b.handleMessage(msgCtx, msg)
 }
 
+func (b *Bot) safeHandleCallback(ctx context.Context, cb *tgCallbackQuery) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("telegram callback panic recovered", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	cbCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	b.handleCallbackQuery(cbCtx, cb)
+}
+
 type tgUpdate struct {
-	UpdateID int64      `json:"update_id"`
-	Message  *tgMessage `json:"message"`
+	UpdateID      int64            `json:"update_id"`
+	Message       *tgMessage       `json:"message"`
+	CallbackQuery *tgCallbackQuery `json:"callback_query"`
+}
+
+type tgCallbackQuery struct {
+	ID      string     `json:"id"`
+	From    *tgUser    `json:"from"`
+	Message *tgMessage `json:"message"`
+	Data    string     `json:"data"`
 }
 
 type tgEntity struct {
@@ -182,8 +237,76 @@ type tgPhoto struct {
 	FileSize int    `json:"file_size"`
 }
 
+type tgInlineButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data,omitempty"`
+	URL          string `json:"url,omitempty"`
+}
+
+type tgInlineKeyboard struct {
+	InlineKeyboard [][]tgInlineButton `json:"inline_keyboard"`
+}
+
+type tgBotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+func (b *Bot) postJSON(ctx context.Context, method string, payload any) (bool, error) {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return false, err
+	}
+	endpoint := fmt.Sprintf("%s/bot%s/%s", b.apiBase, b.token, method)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+
+	var apiResp struct {
+		OK          bool   `json:"ok"`
+		ErrorCode   int    `json:"error_code"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32*1024)).Decode(&apiResp); err != nil {
+		return resp.StatusCode >= 200 && resp.StatusCode < 300, nil
+	}
+	if !apiResp.OK {
+		return false, fmt.Errorf("telegram %s error %d: %s", method, apiResp.ErrorCode, apiResp.Description)
+	}
+	return true, nil
+}
+
+func (b *Bot) registerCommands(ctx context.Context) {
+	cmds := []tgBotCommand{
+		{Command: "spaces", Description: "List spaces & @slug shortcuts"},
+		{Command: "recent", Description: "Show last 5 saved references"},
+		{Command: "help", Description: "How to save links, photos & tags"},
+		{Command: "link", Description: "Connect account (/link sp_live_...)"},
+		{Command: "unlink", Description: "Disconnect this Telegram account"},
+	}
+	if _, err := b.postJSON(ctx, "setMyCommands", map[string]any{
+		"commands": cmds,
+		"scope":    map[string]string{"type": "all_private_chats"},
+	}); err != nil {
+		slog.Warn("telegram setMyCommands failed", "err", b.sanitizeErr(err))
+	}
+	if _, err := b.postJSON(ctx, "setChatMenuButton", map[string]any{
+		"menu_button": map[string]string{"type": "commands"},
+	}); err != nil {
+		slog.Warn("telegram setChatMenuButton failed", "err", b.sanitizeErr(err))
+	}
+}
+
 func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, int, error) {
-	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&offset=%d", b.apiBase, b.token, offset)
+	allowed := url.QueryEscape(`["message","callback_query"]`)
+	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&offset=%d&allowed_updates=%s", b.apiBase, b.token, offset, allowed)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, 0, err
@@ -212,35 +335,91 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, int, er
 	return payload.Result, 0, nil
 }
 
-func (b *Bot) reply(ctx context.Context, chatID int64, text string) {
-	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", b.apiBase, b.token)
-	form := url.Values{}
-	form.Set("chat_id", fmt.Sprintf("%d", chatID))
-	form.Set("text", truncateRunes(text, 3900))
-	form.Set("disable_web_page_preview", "true")
+func (b *Bot) sendHTML(ctx context.Context, chatID, replyToMsgID int64, htmlText string, markup *tgInlineKeyboard) {
+	payload := map[string]any{
+		"chat_id":              chatID,
+		"text":                 truncateRunes(htmlText, 3900),
+		"parse_mode":           "HTML",
+		"link_preview_options": map[string]bool{"is_disabled": true},
+	}
+	if replyToMsgID > 0 {
+		payload["reply_parameters"] = map[string]any{
+			"message_id":                replyToMsgID,
+			"allow_sending_without_reply": true,
+		}
+	}
+	if markup != nil && len(markup.InlineKeyboard) > 0 {
+		payload["reply_markup"] = markup
+	}
+	if _, err := b.postJSON(ctx, "sendMessage", payload); err != nil {
+		slog.Warn("telegram sendMessage failed", "err", b.sanitizeErr(err))
+	}
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+func (b *Bot) editHTML(ctx context.Context, chatID, msgID int64, htmlText string, markup *tgInlineKeyboard) {
+	payload := map[string]any{
+		"chat_id":              chatID,
+		"message_id":           msgID,
+		"text":                 truncateRunes(htmlText, 3900),
+		"parse_mode":           "HTML",
+		"link_preview_options": map[string]bool{"is_disabled": true},
+	}
+	if markup != nil {
+		payload["reply_markup"] = markup
+	} else {
+		payload["reply_markup"] = tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{}}
+	}
+	if _, err := b.postJSON(ctx, "editMessageText", payload); err != nil {
+		// Ignore harmless "message is not modified" responses.
+		if !strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
+			slog.Warn("telegram editMessageText failed", "err", b.sanitizeErr(err))
+		}
+	}
+}
+
+func (b *Bot) deleteMessage(ctx context.Context, chatID, msgID int64) bool {
+	if msgID <= 0 {
+		return false
+	}
+	ok, err := b.postJSON(ctx, "deleteMessage", map[string]any{
+		"chat_id":    chatID,
+		"message_id": msgID,
+	})
 	if err != nil {
+		slog.Warn("telegram deleteMessage failed", "err", b.sanitizeErr(err))
+		return false
+	}
+	return ok
+}
+
+func (b *Bot) react(ctx context.Context, chatID, msgID int64, emoji string) {
+	if msgID <= 0 || emoji == "" {
 		return
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := b.client.Do(req)
-	if err != nil {
-		slog.Warn("telegram reply failed", "err", b.sanitizeErr(err))
-		return
+	_, _ = b.postJSON(ctx, "setMessageReaction", map[string]any{
+		"chat_id":    chatID,
+		"message_id": msgID,
+		"reaction": []map[string]string{
+			{"type": "emoji", "emoji": emoji},
+		},
+	})
+}
+
+func (b *Bot) answerCallback(ctx context.Context, callbackID, text string) {
+	payload := map[string]any{
+		"callback_query_id": callbackID,
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		slog.Warn("telegram reply non-2xx", "status", resp.StatusCode)
+	if text != "" {
+		payload["text"] = truncateRunes(text, 180)
 	}
+	_, _ = b.postJSON(ctx, "answerCallbackQuery", payload)
 }
 
 var (
 	urlRegex    = regexp.MustCompile(`https?://[^\s<>"]+`)
-	tagRegex    = regexp.MustCompile(`(?:^|\s)#([\p{L}\p{N}_-]{1,32})`)
-	quotedSpace = regexp.MustCompile(`(?:^|\s)@"([^"]{1,64})"`)
-	spaceRegex  = regexp.MustCompile(`(?:^|\s)@([\p{L}\p{N}_-]{1,48})`)
+	tagRegex    = regexp.MustCompile(`#([\p{L}\p{N}_-]{1,40})`)
+	quotedSpace = regexp.MustCompile(`@"([^"]{1,60})"`)
+	spaceRegex  = regexp.MustCompile(`@([\p{L}\p{N}_-]{1,40})`)
 )
 
 func parseCommand(body string) (cmd string, args []string) {
@@ -253,6 +432,164 @@ func parseCommand(body string) (cmd string, args []string) {
 		rawCmd = rawCmd[:at]
 	}
 	return strings.ToLower(rawCmd), fields[1:]
+}
+
+func spaceEmoji(icon string, isInbox bool) string {
+	if isInbox {
+		return "📥"
+	}
+	switch strings.ToLower(strings.TrimSpace(icon)) {
+	case "smartphone", "mobile":
+		return "📱"
+	case "monitor", "desktop":
+		return "🖥"
+	case "bookmark":
+		return "🔖"
+	case "code":
+		return "💻"
+	case "folder":
+		return "📁"
+	case "star":
+		return "⭐️"
+	case "image":
+		return "🖼"
+	default:
+		return "🗂"
+	}
+}
+
+func kindEmoji(kind string) string {
+	switch kind {
+	case "youtube":
+		return "▶️"
+	case "pinterest":
+		return "📌"
+	case "x":
+		return "𝕏"
+	case "reddit":
+		return "🟠"
+	case "image":
+		return "🖼"
+	default:
+		return "🌐"
+	}
+}
+
+func formatSavedCard(statusLabel, spaceName, spaceIcon string, isInbox bool, shortID, title, domain, note string, tags []string) string {
+	var sb strings.Builder
+	emoji := spaceEmoji(spaceIcon, isInbox)
+	sb.WriteString(fmt.Sprintf("%s <b>%s %s</b> · <code>pool:%s</code>", emoji, html.EscapeString(statusLabel), html.EscapeString(spaceName), html.EscapeString(shortID)))
+
+	if t := strings.TrimSpace(title); t != "" {
+		sb.WriteString("\n\n<b>" + html.EscapeString(truncateRunes(t, 140)) + "</b>")
+	}
+	if d := strings.TrimSpace(domain); d != "" && d != "telegram" {
+		sb.WriteString("\n<i>" + html.EscapeString(d) + "</i>")
+	}
+	if len(tags) > 0 {
+		var tagParts []string
+		for _, t := range tags {
+			tagParts = append(tagParts, "#"+html.EscapeString(t))
+		}
+		sb.WriteString("\n" + strings.Join(tagParts, " "))
+	}
+	if n := strings.TrimSpace(note); n != "" && !strings.EqualFold(n, strings.TrimSpace(title)) {
+		sb.WriteString("\n💬 <i>" + html.EscapeString(truncateRunes(n, 200)) + "</i>")
+	}
+	return sb.String()
+}
+
+func (b *Bot) buildItemKeyboard(itemShortID string, currentSpaceID uuid.UUID, spaces []db.ListWritableSpacesForUserRow) *tgInlineKeyboard {
+	var rows [][]tgInlineButton
+
+	// Up to 6 writable spaces arranged neatly in 2 columns for 1-tap refiling.
+	var spaceRow []tgInlineButton
+	shown := 0
+	for _, sp := range spaces {
+		if shown >= 6 {
+			break
+		}
+		prefix := spaceEmoji(sp.Icon, sp.IsInbox) + " "
+		if sp.ID == currentSpaceID {
+			prefix = "✓ "
+		}
+		label := prefix + truncateRunes(sp.Name, 16)
+		cbData := fmt.Sprintf("mv:%s:%s", itemShortID, sp.ShortID)
+		if len(cbData) > 64 {
+			continue
+		}
+		spaceRow = append(spaceRow, tgInlineButton{
+			Text:         label,
+			CallbackData: cbData,
+		})
+		shown++
+		if len(spaceRow) == 2 {
+			rows = append(rows, spaceRow)
+			spaceRow = nil
+		}
+	}
+	if len(spaceRow) > 0 {
+		rows = append(rows, spaceRow)
+	}
+
+	// Bottom utility row: optional HTTPS "Open in Pool" + 1-tap Undo/Delete.
+	var actionRow []tgInlineButton
+	if webURL := b.itemWebURL(itemShortID); webURL != "" {
+		actionRow = append(actionRow, tgInlineButton{
+			Text: "↗ Open in Pool",
+			URL:  webURL,
+		})
+	}
+	actionRow = append(actionRow, tgInlineButton{
+		Text:         "🗑 Delete",
+		CallbackData: "del:" + itemShortID,
+	})
+	rows = append(rows, actionRow)
+
+	return &tgInlineKeyboard{InlineKeyboard: rows}
+}
+
+func (b *Bot) formatSpacesHTML(ctx context.Context, userID uuid.UUID) (string, error) {
+	spaces, err := b.queries.ListSpacesForUser(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	sb.WriteString("<b>Your Spaces</b>\n<i>Tap any slug to copy, or use buttons after saving:</i>\n")
+	for _, sp := range spaces {
+		sb.WriteString(fmt.Sprintf("\n%s <b>%s</b> · %d  <code>@%s</code>",
+			spaceEmoji(sp.Icon, sp.IsInbox),
+			html.EscapeString(sp.Name),
+			sp.ItemCount,
+			html.EscapeString(spaceSlug(sp.Name)),
+		))
+	}
+	return sb.String(), nil
+}
+
+func (b *Bot) formatRecentHTML(ctx context.Context, userID uuid.UUID) (string, error) {
+	items, err := b.queries.ListItems(ctx, db.ListItemsParams{
+		UserID:      userID,
+		LimitCount:  5,
+		OffsetCount: 0,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(items) == 0 {
+		return "<b>Recent saves</b>\n\n<i>Nothing saved yet. Forward a link or photo anytime!</i>", nil
+	}
+	var sb strings.Builder
+	sb.WriteString("<b>Recent saves</b>\n<i>Tap a tag to copy for MCP agents:</i>")
+	for _, it := range items {
+		title := truncateRunes(it.Title, 60)
+		meta := fmt.Sprintf("<code>pool:%s</code> · %s", html.EscapeString(it.ShortID), html.EscapeString(it.SpaceName))
+		if it.Domain != "" && it.Domain != "telegram" {
+			meta += " · " + html.EscapeString(it.Domain)
+		}
+		sb.WriteString(fmt.Sprintf("\n\n%s <b>%s</b>\n%s", kindEmoji(it.Kind), html.EscapeString(title), meta))
+	}
+	return sb.String(), nil
 }
 
 func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
@@ -269,19 +606,25 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 
 	cmd, cmdArgs := parseCommand(body)
 	if cmd == "/start" || cmd == "/help" {
-		b.reply(ctx, chatID, "Shared Pool Bot\n\n1. Create an API token in Shared Pool Settings.\n2. Link your account: /link sp_live_...\n3. Forward links, posts, or photos anytime.\n   Optional: #tags and @space (e.g. @desktop-design or @\"Desktop Design\").\n4. Commands: /spaces, /unlink, /help.")
+		b.sendHelpCard(ctx, chatID, tgID)
 		return
 	}
 
 	if cmd == "/link" {
+		// Always attempt to delete the user's message immediately so secret tokens never linger in chat.
+		deleted := b.deleteMessage(ctx, chatID, msg.MessageID)
 		if len(cmdArgs) < 1 {
-			b.reply(ctx, chatID, "Usage: /link <your_api_token>")
+			b.sendHTML(ctx, chatID, 0, "<b>Link your account</b>\n\nSend <code>/link sp_live_...</code> with a token from <b>Settings → API Tokens</b>.\n<i>Your message will be deleted automatically once read.</i>", nil)
 			return
 		}
 		hash := auth.HashToken(cmdArgs[0])
 		u, err := b.queries.GetUserByAPITokenHash(ctx, hash)
 		if err != nil {
-			b.reply(ctx, chatID, "Invalid API token. Generate one in Settings -> API Tokens.")
+			note := "🔒 <i>Your message was deleted automatically.</i>"
+			if !deleted {
+				note = "⚠️ <i>Please delete your /link message manually.</i>"
+			}
+			b.sendHTML(ctx, chatID, 0, "<b>Invalid API token</b>\nGenerate a fresh token in <b>Settings → API Tokens</b>.\n\n"+note, nil)
 			return
 		}
 		if err := b.queries.LinkTelegramUser(ctx, db.LinkTelegramUserParams{
@@ -290,48 +633,69 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		}); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-				b.reply(ctx, chatID, "This Telegram account is already linked to another Shared Pool user. Send /unlink first.")
+				b.sendHTML(ctx, chatID, 0, "This Telegram account is already linked to another Shared Pool user. Send /unlink first.", nil)
 				return
 			}
-			b.reply(ctx, chatID, "Failed to link account.")
+			b.sendHTML(ctx, chatID, 0, "Failed to link account. Please try again.", nil)
 			return
 		}
-		b.reply(ctx, chatID, fmt.Sprintf("Linked as %s. Delete your /link message and forward links or photos anytime!", u.DisplayName))
+		delNote := "🔒 <i>Token message deleted automatically.</i>"
+		if !deleted {
+			delNote = "⚠️ <i>Please delete your /link message manually.</i>"
+		}
+		kb := &tgInlineKeyboard{
+			InlineKeyboard: [][]tgInlineButton{
+				{
+					{Text: "📂 Spaces", CallbackData: "nav:spaces"},
+					{Text: "🕒 Recent", CallbackData: "nav:recent"},
+				},
+			},
+		}
+		b.sendHTML(ctx, chatID, 0,
+			fmt.Sprintf("✅ <b>Connected as %s</b>\n\nForward links, posts, or photos anytime — Gemini will auto-tag and translate notes in the background.\n\n%s",
+				html.EscapeString(u.DisplayName), delNote),
+			kb,
+		)
 		return
 	}
 
 	user, err := b.queries.GetUserByTelegramID(ctx, &tgID)
 	if err != nil {
-		b.reply(ctx, chatID, "Not linked yet. Send /link <your_api_token> first.")
+		b.sendHTML(ctx, chatID, 0, "<b>Not linked yet</b>\n\nCreate a token in <b>Settings → API Tokens</b> and send:\n<code>/link sp_live_...</code>\n<i>I'll delete your token message automatically.</i>", nil)
 		return
 	}
 
 	if cmd == "/unlink" {
 		_ = b.queries.UnlinkTelegramUser(ctx, user.ID)
-		b.reply(ctx, chatID, "Unlinked your Telegram account from Shared Pool.")
+		b.sendHTML(ctx, chatID, 0, "🔌 <b>Disconnected</b>\nYour Telegram account has been unlinked from Shared Pool.", nil)
 		return
 	}
 
 	if cmd == "/spaces" {
-		spaces, err := b.queries.ListSpacesForUser(ctx, user.ID)
+		text, err := b.formatSpacesHTML(ctx, user.ID)
 		if err != nil {
 			return
 		}
-		var sb strings.Builder
-		sb.WriteString("Your Spaces (use @slug to route):\n")
-		for _, sp := range spaces {
-			sb.WriteString(fmt.Sprintf("- %s (@%s) · %d\n", sp.Name, spaceSlug(sp.Name), sp.ItemCount))
+		b.sendHTML(ctx, chatID, 0, text, nil)
+		return
+	}
+
+	if cmd == "/recent" {
+		text, err := b.formatRecentHTML(ctx, user.ID)
+		if err != nil {
+			return
 		}
-		b.reply(ctx, chatID, sb.String())
+		b.sendHTML(ctx, chatID, 0, text, nil)
 		return
 	}
 
 	tags, spaceCandidates, rawNote := parseMetadata(body)
-	spaceID, spaceName, matchedToken, err := b.resolveTargetSpace(ctx, user.ID, spaceCandidates)
-	if err != nil {
-		b.reply(ctx, chatID, "Could not resolve target space.")
+	writableSpaces, err := b.queries.ListWritableSpacesForUser(ctx, user.ID)
+	if err != nil || len(writableSpaces) == 0 {
+		b.sendHTML(ctx, chatID, msg.MessageID, "Could not resolve target space.", nil)
 		return
 	}
+	targetSpace, matchedToken := matchTargetSpace(writableSpaces, spaceCandidates)
 	note := stripMatchedSpaceToken(rawNote, matchedToken)
 
 	// Case 1: Photo or uncompressed image document attachment
@@ -343,9 +707,10 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 	}
 
 	if imageFileID != "" {
+		b.react(ctx, chatID, msg.MessageID, "👀")
 		rc, err := b.downloadTelegramFile(ctx, imageFileID)
 		if err != nil {
-			b.reply(ctx, chatID, "Failed to download photo from Telegram.")
+			b.sendHTML(ctx, chatID, msg.MessageID, "Failed to download photo from Telegram.", nil)
 			return
 		}
 		defer rc.Close()
@@ -353,7 +718,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		sid := shortid.New(6)
 		stored, err := b.media.SaveImage(sid, rc)
 		if err != nil {
-			b.reply(ctx, chatID, "Failed to process image.")
+			b.sendHTML(ctx, chatID, msg.MessageID, "Failed to process image.", nil)
 			return
 		}
 
@@ -373,7 +738,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 
 		created, err := b.queries.CreateItem(ctx, db.CreateItemParams{
 			ShortID:          sid,
-			SpaceID:          spaceID,
+			SpaceID:          targetSpace.ID,
 			CreatedBy:        user.ID,
 			Kind:             "image",
 			Url:              urlPtr,
@@ -393,27 +758,31 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		})
 		if err != nil {
 			b.media.Delete(stored.MediaPath, stored.ThumbPath)
-			b.reply(ctx, chatID, "Failed to save photo.")
+			b.sendHTML(ctx, chatID, msg.MessageID, "Failed to save photo.", nil)
 			return
 		}
 		if b.ai != nil {
 			b.ai.Wake()
 		}
-		b.reply(ctx, chatID, fmt.Sprintf("Saved image to %s · pool:%s", spaceName, created.ShortID))
+		b.react(ctx, chatID, msg.MessageID, "⚡")
+		card := formatSavedCard("Saved image to", targetSpace.Name, targetSpace.Icon, targetSpace.IsInbox, created.ShortID, created.Title, "", note, tags)
+		kb := b.buildItemKeyboard(created.ShortID, targetSpace.ID, writableSpaces)
+		b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
 		return
 	}
 
 	// Case 2: URL inside text or forwarded text_link entity
 	foundURL := extractMessageURL(msg, body)
 	if foundURL == "" {
-		b.reply(ctx, chatID, "Send a link or photo to save into Shared Pool (or /help).")
+		b.sendHTML(ctx, chatID, msg.MessageID, "Send a link or photo to save into <b>Shared Pool</b>, or tap /help.", nil)
 		return
 	}
 
+	b.react(ctx, chatID, msg.MessageID, "👀")
 	cleanNote := strings.TrimSpace(strings.ReplaceAll(note, foundURL, ""))
 	extracted, err := b.extractor.Extract(ctx, foundURL)
 	if err != nil {
-		b.reply(ctx, chatID, "URL is invalid or blocked.")
+		b.sendHTML(ctx, chatID, msg.MessageID, "URL is invalid or blocked.", nil)
 		return
 	}
 
@@ -422,7 +791,11 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		UserID:       user.ID,
 		CanonicalUrl: &canon,
 	}); err == nil {
-		b.reply(ctx, chatID, fmt.Sprintf("Already saved in %s · pool:%s", existing.SpaceName, existing.ShortID))
+		b.react(ctx, chatID, msg.MessageID, "👌")
+		dupIcon, dupInbox := findSpaceVisual(writableSpaces, existing.SpaceID)
+		card := formatSavedCard("Already saved in", existing.SpaceName, dupIcon, dupInbox, existing.ShortID, existing.Title, existing.Domain, existing.UserNote, existing.Tags)
+		kb := b.buildItemKeyboard(existing.ShortID, existing.SpaceID, writableSpaces)
+		b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
 		return
 	}
 
@@ -451,7 +824,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 
 	created, err := b.queries.CreateItem(ctx, db.CreateItemParams{
 		ShortID:          sid,
-		SpaceID:          spaceID,
+		SpaceID:          targetSpace.ID,
 		CreatedBy:        user.ID,
 		Kind:             extracted.Kind,
 		Url:              urlPtr,
@@ -472,13 +845,197 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 	})
 	if err != nil {
 		b.media.Delete(mediaPath, thumbPath)
-		b.reply(ctx, chatID, "Failed to save link.")
+		b.sendHTML(ctx, chatID, msg.MessageID, "Failed to save link.", nil)
 		return
 	}
 	if b.ai != nil {
 		b.ai.Wake()
 	}
-	b.reply(ctx, chatID, fmt.Sprintf("Saved to %s · pool:%s\n%s", spaceName, created.ShortID, created.Title))
+	b.react(ctx, chatID, msg.MessageID, "⚡")
+	card := formatSavedCard("Saved to", targetSpace.Name, targetSpace.Icon, targetSpace.IsInbox, created.ShortID, created.Title, created.Domain, cleanNote, tags)
+	kb := b.buildItemKeyboard(created.ShortID, targetSpace.ID, writableSpaces)
+	b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
+}
+
+func (b *Bot) sendHelpCard(ctx context.Context, chatID, tgID int64) {
+	var linkedUser *db.User
+	if b.queries != nil {
+		if u, err := b.queries.GetUserByTelegramID(ctx, &tgID); err == nil {
+			linkedUser = &u
+		}
+	}
+
+	var sb strings.Builder
+	sb.WriteString("<b>Shared Pool Bot</b>\n")
+	if linkedUser != nil {
+		sb.WriteString(fmt.Sprintf("✅ Connected as <b>%s</b>\n\n", html.EscapeString(linkedUser.DisplayName)))
+	} else {
+		sb.WriteString("1. Create a token in <b>Settings → API Tokens</b>\n")
+		sb.WriteString("2. Send <code>/link sp_live_...</code> <i>(auto-deleted)</i>\n\n")
+	}
+	sb.WriteString("<b>How to save</b>\n")
+	sb.WriteString("• Forward any link, X/Reddit/Pinterest post, or photo\n")
+	sb.WriteString("• Add <code>#tags</code> and optional <code>@space</code> (e.g. <code>@desktop-design</code> or <code>@\"Desktop Design\"</code>)\n")
+	sb.WriteString("• Tap any <code>pool:xxxxxx</code> tag to copy it for AI agents\n")
+	sb.WriteString("• Re-file in 1 tap using the buttons under every saved card\n\n")
+	sb.WriteString("<b>Commands</b>\n")
+	sb.WriteString("/spaces · /recent · /unlink · /help")
+
+	var kb *tgInlineKeyboard
+	if linkedUser != nil {
+		kb = &tgInlineKeyboard{
+			InlineKeyboard: [][]tgInlineButton{
+				{
+					{Text: "📂 Spaces", CallbackData: "nav:spaces"},
+					{Text: "🕒 Recent", CallbackData: "nav:recent"},
+				},
+			},
+		}
+	}
+	b.sendHTML(ctx, chatID, 0, sb.String(), kb)
+}
+
+func (b *Bot) handleCallbackQuery(ctx context.Context, cb *tgCallbackQuery) {
+	if cb == nil || cb.From == nil || cb.Message == nil || cb.Message.Chat.Type != "private" {
+		return
+	}
+	chatID := cb.Message.Chat.ID
+	msgID := cb.Message.MessageID
+	tgID := cb.From.ID
+
+	if b.queries == nil {
+		b.answerCallback(ctx, cb.ID, "Unavailable")
+		return
+	}
+
+	user, err := b.queries.GetUserByTelegramID(ctx, &tgID)
+	if err != nil {
+		b.answerCallback(ctx, cb.ID, "Link your account first with /link")
+		return
+	}
+
+	parts := strings.Split(cb.Data, ":")
+	if len(parts) < 2 {
+		b.answerCallback(ctx, cb.ID, "")
+		return
+	}
+
+	switch parts[0] {
+	case "nav":
+		switch parts[1] {
+		case "spaces":
+			text, err := b.formatSpacesHTML(ctx, user.ID)
+			if err != nil {
+				b.answerCallback(ctx, cb.ID, "Failed to load spaces")
+				return
+			}
+			b.answerCallback(ctx, cb.ID, "")
+			b.sendHTML(ctx, chatID, 0, text, nil)
+		case "recent":
+			text, err := b.formatRecentHTML(ctx, user.ID)
+			if err != nil {
+				b.answerCallback(ctx, cb.ID, "Failed to load recent items")
+				return
+			}
+			b.answerCallback(ctx, cb.ID, "")
+			b.sendHTML(ctx, chatID, 0, text, nil)
+		default:
+			b.answerCallback(ctx, cb.ID, "")
+		}
+
+	case "mv":
+		if len(parts) != 3 {
+			b.answerCallback(ctx, cb.ID, "Invalid action")
+			return
+		}
+		itemShortID, spaceShortID := parts[1], parts[2]
+		item, err := b.queries.GetItemByShortIDForUser(ctx, db.GetItemByShortIDForUserParams{
+			ShortID: itemShortID,
+			UserID:  user.ID,
+		})
+		if err != nil {
+			b.answerCallback(ctx, cb.ID, "Item no longer exists")
+			return
+		}
+		if _, err := b.queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{
+			ID:     item.ID,
+			UserID: user.ID,
+		}); err != nil {
+			b.answerCallback(ctx, cb.ID, "No permission to move this item")
+			return
+		}
+
+		spaces, err := b.queries.ListWritableSpacesForUser(ctx, user.ID)
+		if err != nil {
+			b.answerCallback(ctx, cb.ID, "Could not load spaces")
+			return
+		}
+		var target *db.ListWritableSpacesForUserRow
+		for i := range spaces {
+			if spaces[i].ShortID == spaceShortID {
+				target = &spaces[i]
+				break
+			}
+		}
+		if target == nil {
+			b.answerCallback(ctx, cb.ID, "Target space not found")
+			return
+		}
+		if item.SpaceID == target.ID {
+			b.answerCallback(ctx, cb.ID, "Already in "+target.Name)
+			return
+		}
+
+		if _, err := b.queries.MoveItemToSpaceAndSection(ctx, db.MoveItemToSpaceAndSectionParams{
+			ID:           item.ID,
+			SpaceID:      target.ID,
+			SectionID:    uuid.NullUUID{},
+			CanvasPlaced: false,
+		}); err != nil {
+			b.answerCallback(ctx, cb.ID, "Failed to move item")
+			return
+		}
+
+		card := formatSavedCard("Moved to", target.Name, target.Icon, target.IsInbox, item.ShortID, item.Title, item.Domain, item.UserNote, item.Tags)
+		kb := b.buildItemKeyboard(item.ShortID, target.ID, spaces)
+		b.editHTML(ctx, chatID, msgID, card, kb)
+		b.answerCallback(ctx, cb.ID, "Moved to "+target.Name)
+
+	case "del":
+		itemShortID := parts[1]
+		item, err := b.queries.GetItemByShortIDForUser(ctx, db.GetItemByShortIDForUserParams{
+			ShortID: itemShortID,
+			UserID:  user.ID,
+		})
+		if err != nil {
+			b.answerCallback(ctx, cb.ID, "Already deleted")
+			b.editHTML(ctx, chatID, msgID, fmt.Sprintf("🗑 <b>Removed</b> · <code>pool:%s</code>", html.EscapeString(itemShortID)), nil)
+			return
+		}
+		writable, err := b.queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{
+			ID:     item.ID,
+			UserID: user.ID,
+		})
+		if err != nil {
+			b.answerCallback(ctx, cb.ID, "No permission to delete")
+			return
+		}
+		if err := b.queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{
+			ID:      writable.ID,
+			SpaceID: writable.SpaceID,
+		}); err != nil {
+			b.answerCallback(ctx, cb.ID, "Delete failed")
+			return
+		}
+		if b.media != nil {
+			b.media.Delete(writable.MediaPath, writable.ThumbPath)
+		}
+		b.editHTML(ctx, chatID, msgID, fmt.Sprintf("🗑 <b>Removed</b> · <code>pool:%s</code>\n<i>%s</i>", html.EscapeString(item.ShortID), html.EscapeString(truncateRunes(item.Title, 100))), nil)
+		b.answerCallback(ctx, cb.ID, "Removed from Shared Pool")
+
+	default:
+		b.answerCallback(ctx, cb.ID, "")
+	}
 }
 
 func (b *Bot) downloadTelegramFile(ctx context.Context, fileID string) (io.ReadCloser, error) {
@@ -538,12 +1095,16 @@ func normalizeSpaceHint(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func (b *Bot) resolveTargetSpace(ctx context.Context, userID uuid.UUID, candidates []spaceCandidate) (uuid.UUID, string, string, error) {
-	spaces, err := b.queries.ListWritableSpacesForUser(ctx, userID)
-	if err != nil || len(spaces) == 0 {
-		return uuid.Nil, "", "", fmt.Errorf("no writable spaces")
+func findSpaceVisual(spaces []db.ListWritableSpacesForUserRow, id uuid.UUID) (icon string, isInbox bool) {
+	for _, sp := range spaces {
+		if sp.ID == id {
+			return sp.Icon, sp.IsInbox
+		}
 	}
+	return "", false
+}
 
+func matchTargetSpace(spaces []db.ListWritableSpacesForUserRow, candidates []spaceCandidate) (db.ListWritableSpacesForUserRow, string) {
 	for _, cand := range candidates {
 		normHint := normalizeSpaceHint(cand.value)
 		if normHint == "" {
@@ -552,14 +1113,14 @@ func (b *Bot) resolveTargetSpace(ctx context.Context, userID uuid.UUID, candidat
 		// 1. Exact normalized match or short_id match first
 		for _, sp := range spaces {
 			if normalizeSpaceHint(sp.Name) == normHint || strings.EqualFold(sp.ShortID, cand.value) {
-				return sp.ID, sp.Name, cand.rawToken, nil
+				return sp, cand.rawToken
 			}
 		}
 		// 2. Prefix match (e.g. @mobile -> "Mobile Design", @desktop -> "Desktop Design", min 3 runes)
 		if len([]rune(normHint)) >= 3 {
 			for _, sp := range spaces {
 				if strings.HasPrefix(normalizeSpaceHint(sp.Name), normHint) {
-					return sp.ID, sp.Name, cand.rawToken, nil
+					return sp, cand.rawToken
 				}
 			}
 		}
@@ -567,10 +1128,10 @@ func (b *Bot) resolveTargetSpace(ctx context.Context, userID uuid.UUID, candidat
 
 	for _, sp := range spaces {
 		if sp.IsInbox {
-			return sp.ID, sp.Name, "", nil
+			return sp, ""
 		}
 	}
-	return spaces[0].ID, spaces[0].Name, "", nil
+	return spaces[0], ""
 }
 
 // extractMessageURL extracts URLs from Telegram text_link entities (forwarded hyperlinked posts),

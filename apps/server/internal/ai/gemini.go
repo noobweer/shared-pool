@@ -35,7 +35,7 @@ type Service struct {
 
 func NewService(apiKey, model, embeddingModel string, mediaStore *media.Store, queries *db.Queries) *Service {
 	if model == "" {
-		model = "gemini-2.5-flash-lite"
+		model = "gemini-flash-lite-latest"
 	}
 	return &Service{
 		apiKey:         strings.TrimSpace(apiKey),

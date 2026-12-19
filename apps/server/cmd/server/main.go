@@ -71,6 +71,7 @@ func main() {
 	aiSvc := ai.NewService(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiEmbeddingModel, mediaStore, queries)
 	ext := extract.New()
 	tgBot := telegram.New(cfg.TelegramBotToken, queries, ext, mediaStore, aiSvc)
+	tgBot.SetPublicBaseURL(cfg.PublicBaseURL)
 
 	var wg sync.WaitGroup
 	wg.Add(3)
