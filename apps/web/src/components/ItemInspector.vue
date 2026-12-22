@@ -17,10 +17,13 @@ import {
   DialogTitle,
 } from 'reka-ui'
 import { DrawerContent, DrawerOverlay, DrawerPortal, DrawerRoot, DrawerTitle } from 'vaul-vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import ItemInspectorActions from '@/components/inspector/ItemInspectorActions.vue'
 import ItemInspectorForm from '@/components/inspector/ItemInspectorForm.vue'
+import SimilarItemsSection, {
+  type SimilarItemEntry,
+} from '@/components/inspector/SimilarItemsSection.vue'
 import { useCanHover } from '@/composables/useCanHover'
 import { useCopyTag } from '@/composables/useCopyTag'
 import { api, toApiError } from '@/lib/api'
@@ -54,7 +57,35 @@ const deleting = ref(false)
 const reEnriching = ref(false)
 const imgFailed = ref(false)
 const confirmDeleteOpen = ref(false)
+const similarItems = ref<SimilarItemEntry[]>([])
 let loadedItemId: string | null = null
+let similarAbort: AbortController | null = null
+
+async function loadSimilarItems(id: string) {
+  similarAbort?.abort()
+  const controller = new AbortController()
+  similarAbort = controller
+  try {
+    const { data, error } = await api.GET('/api/v1/items/{id}/similar', {
+      params: { path: { id }, query: { limit: 6, min_similarity: 0.35 } },
+      signal: controller.signal,
+    })
+    if (controller.signal.aborted) return
+    if (error || !data) {
+      similarItems.value = []
+      return
+    }
+    similarItems.value = data.items ?? []
+  } catch {
+    if (!controller.signal.aborted) {
+      similarItems.value = []
+    }
+  }
+}
+
+onBeforeUnmount(() => {
+  similarAbort?.abort()
+})
 
 function preventWhenSubOverlay(e: Event) {
   if (app.lightboxItem || confirmDeleteOpen.value) {
@@ -97,9 +128,12 @@ watch(
     if (!it) {
       loadedItemId = null
       imgFailed.value = false
+      similarAbort?.abort()
+      similarItems.value = []
       return
     }
-    if (it.id === loadedItemId && isDirty.value) return
+    const isNewItem = it.id !== loadedItemId
+    if (!isNewItem && isDirty.value) return
     loadedItemId = it.id
     imgFailed.value = false
     title.value = it.title
@@ -107,6 +141,10 @@ watch(
     spaceId.value = it.space_id
     tags.value = [...(it.tags ?? [])]
     tagDraft.value = ''
+    if (isNewItem) {
+      similarItems.value = []
+      void loadSimilarItems(it.id)
+    }
   },
   { immediate: true },
 )
@@ -258,6 +296,10 @@ async function triggerReEnrich() {
               @add-tag="addTagFromDraft"
               @remove-tag="removeTag"
             />
+            <SimilarItemsSection
+              :items="similarItems"
+              @select="(it: Item) => app.openItem(it.id)"
+            />
           </div>
 
           <div
@@ -331,6 +373,10 @@ async function triggerReEnrich() {
               @img-error="imgFailed = true"
               @add-tag="addTagFromDraft"
               @remove-tag="removeTag"
+            />
+            <SimilarItemsSection
+              :items="similarItems"
+              @select="(it: Item) => app.openItem(it.id)"
             />
 
             <button
