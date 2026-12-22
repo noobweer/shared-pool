@@ -950,6 +950,7 @@ export interface components {
       password: string
     }
     SimilarItemDTO: {
+      is_near_duplicate?: boolean
       item: components['schemas']['ItemDTO']
       /** Format: double */
       similarity: number
@@ -1763,22 +1764,20 @@ export interface operations {
       }
     }
     responses: {
-      /** @description Created */
+      /** @description Exact duplicate image returned (SHA-256 match) */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description New image item created */
       201: {
         headers: {
           [name: string]: unknown
         }
         content: {
           'application/json': components['schemas']['UploadItemOutputBody']
-        }
-      }
-      /** @description Error */
-      default: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['ErrorModel']
         }
       }
     }

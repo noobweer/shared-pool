@@ -174,4 +174,29 @@ func TestSuggestInboxTriageWithCentroidsAndAutoOrganize(t *testing.T) {
 	if plan.Mode != "embeddings" || len(plan.Sections) != 2 || len(plan.Placements) != 10 {
 		t.Fatalf("unexpected auto-organize plan: mode=%s sections=%d placements=%d", plan.Mode, len(plan.Sections), len(plan.Placements))
 	}
+
+	// Empty embeddingModel must NOT wildcard-match items into clustering.
+	noModelSvc := NewService("", "gemini-flash-lite-latest", "", nil, nil)
+	noModelPlan, err := noModelSvc.BuildAutoOrganizePlan(ctx, items, nil, false)
+	if err != nil || noModelPlan.Mode != "heuristic" {
+		t.Fatalf("expected heuristic fallback when embeddingModel is empty, got mode=%s err=%v", noModelPlan.Mode, err)
+	}
 }
+
+func TestIsTransientEmbedError(t *testing.T) {
+	if isTransientEmbedError(nil) {
+		t.Fatal("nil error must not be transient")
+	}
+	for _, msg := range []string{"HTTP 429 RESOURCE_EXHAUSTED", "503 Service Unavailable", "401 API key invalid", "dial tcp: connection reset"} {
+		if !isTransientEmbedError(errString(msg)) {
+			t.Errorf("expected transient for %q", msg)
+		}
+	}
+	if isTransientEmbedError(errString("invalid image payload")) {
+		t.Error("expected non-transient for payload error")
+	}
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

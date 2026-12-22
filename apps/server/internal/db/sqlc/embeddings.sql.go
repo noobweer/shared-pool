@@ -86,6 +86,7 @@ FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 WHERE i.created_by = $1
+  AND i.media_sha256 <> ''
   AND i.media_sha256 = $2
   AND (s.owner_id = $1 OR sm.user_id = $1)
 ORDER BY i.created_at DESC
@@ -146,41 +147,32 @@ func (q *Queries) FindDuplicateByMediaSHA256(ctx context.Context, arg FindDuplic
 }
 
 const findSimilarItemsForUser = `-- name: FindSimilarItemsForUser :many
-WITH target AS (
-    SELECT i.id, i.embedding, i.embedding_model
-    FROM items i
-    JOIN spaces s ON s.id = i.space_id
-    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-    WHERE i.id = $4
-      AND (s.owner_id = $1 OR sm.user_id = $1)
-      AND i.embedding_status = 'done'
-      AND i.embedding IS NOT NULL
-      AND ($5::text = '' OR i.embedding_model = $5::text)
-)
 SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at,
        s.name AS space_name,
        s.short_id AS space_short_id,
-       (1 - (i.embedding <=> t.embedding))::float8 AS similarity
-FROM target t
-CROSS JOIN items i
+       (1 - (i.embedding <=> $1::vector(768)))::float8 AS similarity
+FROM items i
 JOIN spaces s ON s.id = i.space_id
-LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
-WHERE i.id <> t.id
-  AND (s.owner_id = $1 OR sm.user_id = $1)
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE i.id <> $3
+  AND (s.owner_id = $2 OR sm.user_id = $2)
+  AND ($4::uuid IS NULL OR i.created_by = $4)
   AND i.embedding_status = 'done'
   AND i.embedding IS NOT NULL
-  AND i.embedding_model = t.embedding_model
-  AND (1 - (i.embedding <=> t.embedding))::float8 >= $2::float8
-ORDER BY i.embedding <=> t.embedding
-LIMIT $3
+  AND i.embedding_model = $5::text
+  AND (1 - (i.embedding <=> $1::vector(768)))::float8 >= $6::float8
+ORDER BY i.embedding <=> $1::vector(768)
+LIMIT $7
 `
 
 type FindSimilarItemsForUserParams struct {
-	UserID         uuid.UUID `json:"user_id"`
-	MinSimilarity  float64   `json:"min_similarity"`
-	LimitCount     int32     `json:"limit_count"`
-	ItemID         uuid.UUID `json:"item_id"`
-	EmbeddingModel string    `json:"embedding_model"`
+	TargetEmbedding pgvector_go.Vector `json:"target_embedding"`
+	UserID          uuid.UUID          `json:"user_id"`
+	ItemID          uuid.UUID          `json:"item_id"`
+	CreatedBy       uuid.NullUUID      `json:"created_by"`
+	EmbeddingModel  string             `json:"embedding_model"`
+	MinSimilarity   float64            `json:"min_similarity"`
+	LimitCount      int32              `json:"limit_count"`
 }
 
 type FindSimilarItemsForUserRow struct {
@@ -192,11 +184,13 @@ type FindSimilarItemsForUserRow struct {
 
 func (q *Queries) FindSimilarItemsForUser(ctx context.Context, arg FindSimilarItemsForUserParams) ([]FindSimilarItemsForUserRow, error) {
 	rows, err := q.db.Query(ctx, findSimilarItemsForUser,
+		arg.TargetEmbedding,
 		arg.UserID,
+		arg.ItemID,
+		arg.CreatedBy,
+		arg.EmbeddingModel,
 		arg.MinSimilarity,
 		arg.LimitCount,
-		arg.ItemID,
-		arg.EmbeddingModel,
 	)
 	if err != nil {
 		return nil, err
@@ -402,7 +396,8 @@ UPDATE items
 SET
     embedding_status = 'pending',
     updated_at = NOW()
-WHERE embedding_status <> 'pending' OR embedding IS NULL OR embedding_model <> $1
+WHERE embedding_status IN ('failed', 'skipped')
+   OR (embedding_status = 'done' AND (embedding IS NULL OR embedding_model <> $1))
 `
 
 func (q *Queries) ResetAllEmbeddingsPending(ctx context.Context, embeddingModel string) (int64, error) {
@@ -535,6 +530,7 @@ SET
     embedding_updated_at = NOW(),
     updated_at = NOW()
 WHERE id = $3
+  AND embedding_status = 'processing'
 `
 
 type SetItemEmbeddingParams struct {

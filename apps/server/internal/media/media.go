@@ -102,13 +102,26 @@ func (s *Store) SafeAbsPath(rel string) (string, error) {
 	return abs, nil
 }
 
-// SaveImage validates pixel bounds (preventing decompression bombs), corrects EXIF orientation,
-// and atomically stores full + thumbnail files using lossless WebP for flat/alpha images or JPEG
-// for photographic sources and cases where lossless WebP is larger.
+// SaveImage reads raw bytes up to MaxRawBytes, validates bounds, corrects EXIF orientation,
+// and atomically stores full + thumbnail files.
 func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
+	if r == nil {
+		return nil, errors.New("empty image reader")
+	}
 	raw, err := io.ReadAll(io.LimitReader(r, MaxRawBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read image: %w", err)
+	}
+	if len(raw) > MaxRawBytes {
+		return nil, ErrImageTooLarge
+	}
+	return s.SaveImageBytes(shortID, raw, "")
+}
+
+// SaveImageBytes stores pre-read raw image bytes without re-reading or re-hashing when precomputedSHA is provided.
+func (s *Store) SaveImageBytes(shortID string, raw []byte, precomputedSHA string) (*StoredMedia, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("empty image bytes")
 	}
 	if len(raw) > MaxRawBytes {
 		return nil, ErrImageTooLarge
@@ -160,26 +173,48 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 		return nil, fmt.Errorf("encode thumb image: %w", err)
 	}
 
+	sha := precomputedSHA
+	if sha == "" {
+		sha = HashBytes(raw)
+	}
 	b := fullImg.Bounds()
 	return &StoredMedia{
 		MediaPath: relDir + "/" + fullName,
 		ThumbPath: relDir + "/" + thumbName,
-		SHA256:    HashBytes(raw),
+		SHA256:    sha,
 		Width:     b.Dx(),
 		Height:    b.Dy(),
 	}, nil
 }
 
+func normalizeKeepPath(raw string) string {
+	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimLeft(strings.TrimSpace(raw), "/")))
+	if cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
+		return ""
+	}
+	return filepath.ToSlash(cleaned)
+}
+
 // CleanOrphans deletes stored image files and stale temp files under RootDir that are not in keep
 // and whose modification time is older than minAge.
+// Refuses non-positive minAge to protect in-flight uploads and normalizes keep entries to match SafeAbsPath.
 func (s *Store) CleanOrphans(keep map[string]struct{}, minAge time.Duration) (int, error) {
+	if minAge <= 0 {
+		return 0, fmt.Errorf("minAge must be positive, got %v", minAge)
+	}
+	normKeep := make(map[string]struct{}, len(keep))
+	for k := range keep {
+		if nk := normalizeKeepPath(k); nk != "" {
+			normKeep[nk] = struct{}{}
+		}
+	}
 	cutoff := time.Now().Add(-minAge)
 	removed := 0
 	err := filepath.WalkDir(s.RootDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() {
+		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		info, err := d.Info()
@@ -201,7 +236,7 @@ func (s *Store) CleanOrphans(keep map[string]struct{}, minAge time.Duration) (in
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		if _, ok := keep[rel]; ok {
+		if _, ok := normKeep[rel]; ok {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(name))

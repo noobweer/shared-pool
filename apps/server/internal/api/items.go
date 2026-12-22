@@ -69,8 +69,9 @@ type ListTagsOutput struct {
 }
 
 type SimilarItemDTO struct {
-	Item       ItemDTO `json:"item"`
-	Similarity float64 `json:"similarity"`
+	Item            ItemDTO `json:"item"`
+	Similarity      float64 `json:"similarity"`
+	IsNearDuplicate bool    `json:"is_near_duplicate,omitempty"`
 }
 
 type ListSimilarItemsInput struct {
@@ -237,8 +238,9 @@ func (s *Server) registerItems(api huma.API, itemsLimiter *auth.IPRateLimiter) {
 		out.Body.Items = make([]SimilarItemDTO, 0, len(similar))
 		for _, sm := range similar {
 			out.Body.Items = append(out.Body.Items, SimilarItemDTO{
-				Item:       toItemDTO(sm.Item, sm.SpaceName, sm.SpaceShortID),
-				Similarity: sm.Similarity,
+				Item:            toItemDTO(sm.Item, sm.SpaceName, sm.SpaceShortID),
+				Similarity:      sm.Similarity,
+				IsNearDuplicate: sm.IsNearDuplicate,
 			})
 		}
 		return out, nil

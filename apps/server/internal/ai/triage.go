@@ -113,7 +113,7 @@ Destination Spaces:
 		if cands := candidatesByItem[it.ID]; len(cands) > 0 {
 			parts := make([]string, 0, len(cands))
 			for _, c := range cands {
-				parts = append(parts, fmt.Sprintf("%s (%.2f)", truncateRunes(c.SpaceName, 40), c.Similarity))
+				parts = append(parts, fmt.Sprintf("%q (%.2f)", truncateRunes(c.SpaceName, 40), c.Similarity))
 			}
 			sb.WriteString(" | similar_spaces=[" + strings.Join(parts, ", ") + "]")
 		}

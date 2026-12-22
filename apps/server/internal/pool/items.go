@@ -1,7 +1,6 @@
 package pool
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -321,19 +320,21 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 	}
 
 	sid := shortid.New(6)
-	bodyReader := in.Body
+	if in.Body == nil {
+		return nil, fmt.Errorf("%w: empty image body", ErrInvalidInput)
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(in.Body, media.MaxRawBytes+1))
+	if rErr != nil {
+		return nil, fmt.Errorf("%w: read image: %v", ErrInvalidInput, rErr)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("%w: empty image body", ErrInvalidInput)
+	}
+	if len(raw) > media.MaxRawBytes {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, media.ErrImageTooLarge)
+	}
+	sha := media.HashBytes(raw)
 	if !in.Force {
-		if in.Body == nil {
-			return nil, fmt.Errorf("%w: empty image body", ErrInvalidInput)
-		}
-		raw, rErr := io.ReadAll(io.LimitReader(in.Body, media.MaxRawBytes+1))
-		if rErr != nil {
-			return nil, fmt.Errorf("%w: read image: %v", ErrInvalidInput, rErr)
-		}
-		if len(raw) > media.MaxRawBytes {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, media.ErrImageTooLarge)
-		}
-		sha := media.HashBytes(raw)
 		existing, err := s.Queries.FindDuplicateByMediaSHA256(ctx, db.FindDuplicateByMediaSHA256Params{
 			UserID:      in.UserID,
 			MediaSha256: sha,
@@ -349,10 +350,9 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("check media sha256 duplicate: %w", err)
 		}
-		bodyReader = bytes.NewReader(raw)
 	}
 
-	stored, err := s.Media.SaveImage(shortid.New(16), bodyReader)
+	stored, err := s.Media.SaveImageBytes(shortid.New(16), raw, sha)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid image: %v", ErrInvalidInput, err)
 	}
@@ -472,6 +472,9 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
+	}
+	if s.AI != nil && updated.EmbeddingStatus == "pending" && existing.Item.EmbeddingStatus != "pending" {
+		s.AI.WakeEmbeddings()
 	}
 
 	s.publishSpaceEvent(ctx, updated.SpaceID, in.UserID, events.Event{
