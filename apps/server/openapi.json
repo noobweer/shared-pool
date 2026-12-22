@@ -973,6 +973,33 @@
         ],
         "type": "object"
       },
+      "ListSimilarItemsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListSimilarItemsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListSpacesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -1345,6 +1372,23 @@
           "email",
           "password",
           "display_name"
+        ],
+        "type": "object"
+      },
+      "SimilarItemDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/ItemDTO"
+          },
+          "similarity": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "item",
+          "similarity"
         ],
         "type": "object"
       },
@@ -2751,6 +2795,70 @@
         },
         "tags": [
           "AI"
+        ]
+      }
+    },
+    "/api/v1/items/{id}/similar": {
+      "get": {
+        "operationId": "list-similar-items",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 8,
+              "format": "int32",
+              "maximum": 30,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "min_similarity",
+            "schema": {
+              "default": 0.35,
+              "format": "double",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSimilarItemsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "Items"
         ]
       }
     },

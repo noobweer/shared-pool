@@ -324,6 +324,22 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/items/{id}/similar': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get: operations['list-similar-items']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/sections/{id}': {
     parameters: {
       query?: never
@@ -799,6 +815,15 @@ export interface components {
       readonly $schema?: string
       sections: components['schemas']['SectionDTO'][] | null
     }
+    ListSimilarItemsOutputBody: {
+      /**
+       * Format: uri
+       * @description A URL to the JSON Schema for this object.
+       * @example https://example.com/schemas/ListSimilarItemsOutputBody.json
+       */
+      readonly $schema?: string
+      items: components['schemas']['SimilarItemDTO'][] | null
+    }
     ListSpacesOutputBody: {
       /**
        * Format: uri
@@ -923,6 +948,11 @@ export interface components {
       /** Format: email */
       email: string
       password: string
+    }
+    SimilarItemDTO: {
+      item: components['schemas']['ItemDTO']
+      /** Format: double */
+      similarity: number
     }
     SpaceDTO: {
       /** Format: date-time */
@@ -1863,6 +1893,40 @@ export interface operations {
           [name: string]: unknown
         }
         content?: never
+      }
+      /** @description Error */
+      default: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ErrorModel']
+        }
+      }
+    }
+  }
+  'list-similar-items': {
+    parameters: {
+      query?: {
+        limit?: number
+        min_similarity?: number
+      }
+      header?: never
+      path: {
+        id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ListSimilarItemsOutputBody']
+        }
       }
       /** @description Error */
       default: {

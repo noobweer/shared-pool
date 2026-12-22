@@ -68,6 +68,23 @@ type ListTagsOutput struct {
 	}
 }
 
+type SimilarItemDTO struct {
+	Item       ItemDTO `json:"item"`
+	Similarity float64 `json:"similarity"`
+}
+
+type ListSimilarItemsInput struct {
+	ID            string  `path:"id"`
+	Limit         int32   `query:"limit" default:"8" minimum:"1" maximum:"30"`
+	MinSimilarity float64 `query:"min_similarity" default:"0.35" minimum:"0" maximum:"1"`
+}
+
+type ListSimilarItemsOutput struct {
+	Body struct {
+		Items []SimilarItemDTO `json:"items"`
+	}
+}
+
 func parseOptionalSpaceID(raw string) (*uuid.UUID, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -186,6 +203,44 @@ func (s *Server) registerItems(api huma.API, itemsLimiter *auth.IPRateLimiter) {
 		}
 		out := &ItemOutput{}
 		out.Body.Item = toItemDTO(rec.Item, rec.SpaceName, rec.SpaceShortID)
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-similar-items",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/items/{id}/similar",
+		Tags:        []string{"Items"},
+	}, func(ctx context.Context, input *ListSimilarItemsInput) (*ListSimilarItemsOutput, error) {
+		u, err := auth.RequireUser(ctx)
+		if err != nil {
+			return nil, huma.Error401Unauthorized("authentication required")
+		}
+		rec, err := s.PoolSvc.GetItemByRef(ctx, u.ID, input.ID)
+		if err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("item not found")
+			}
+			return nil, internalErr("get item", err)
+		}
+		similar, err := s.PoolSvc.FindSimilarItems(ctx, u.ID, rec.Item.ID, input.Limit, input.MinSimilarity)
+		if err != nil {
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("item not found")
+			}
+			if errors.Is(err, pool.ErrUnavailable) {
+				return nil, huma.Error503ServiceUnavailable("similar items unavailable")
+			}
+			return nil, internalErr("list similar items", err)
+		}
+		out := &ListSimilarItemsOutput{}
+		out.Body.Items = make([]SimilarItemDTO, 0, len(similar))
+		for _, sm := range similar {
+			out.Body.Items = append(out.Body.Items, SimilarItemDTO{
+				Item:       toItemDTO(sm.Item, sm.SpaceName, sm.SpaceShortID),
+				Similarity: sm.Similarity,
+			})
+		}
 		return out, nil
 	})
 
