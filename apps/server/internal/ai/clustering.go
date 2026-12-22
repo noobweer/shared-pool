@@ -160,14 +160,11 @@ func ClusterByCosine(items []db.Item, embeddingModel string, threshold float64, 
 }
 
 func itemHasValidEmbedding(it db.Item, embeddingModel string) bool {
-	if it.EmbeddingStatus != "done" || it.Embedding == nil {
+	if embeddingModel == "" || it.EmbeddingStatus != "done" || it.Embedding == nil {
 		return false
 	}
 	if len(it.Embedding.Slice()) != EmbeddingDim {
 		return false
 	}
-	if embeddingModel != "" && it.EmbeddingModel != embeddingModel {
-		return false
-	}
-	return true
+	return it.EmbeddingModel == embeddingModel
 }

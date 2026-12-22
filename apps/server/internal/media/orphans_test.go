@@ -54,9 +54,16 @@ func TestSaveImageSHA256AndCleanOrphans(t *testing.T) {
 	_ = os.Chtimes(noteFile, past, past)
 
 	keep := map[string]struct{}{
-		stored.MediaPath: {},
-		stored.ThumbPath: {},
+		"/" + stored.MediaPath:  {},
+		"./" + stored.ThumbPath: {},
 	}
+	if _, err := store.CleanOrphans(keep, 0); err == nil {
+		t.Fatal("expected error for non-positive minAge")
+	}
+	symlinkPath := filepath.Join(sub, "link.jpg")
+	_ = os.Symlink(noteFile, symlinkPath)
+	_ = os.Chtimes(symlinkPath, past, past)
+
 	removed, err := store.CleanOrphans(keep, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -70,14 +77,18 @@ func TestSaveImageSHA256AndCleanOrphans(t *testing.T) {
 	if _, err := os.Stat(oldTemp); !os.IsNotExist(err) {
 		t.Fatal("expected old temp file to be removed")
 	}
-	for _, stillThere := range []string{freshOrphan, noteFile} {
-		if _, err := os.Stat(stillThere); err != nil {
+	for _, stillThere := range []string{freshOrphan, noteFile, symlinkPath} {
+		if _, err := os.Lstat(stillThere); err != nil {
 			t.Fatalf("expected %s to remain: %v", stillThere, err)
 		}
 	}
-	if abs, _ := store.SafeAbsPath(stored.MediaPath); abs != "" {
+	for _, rel := range []string{stored.MediaPath, stored.ThumbPath} {
+		abs, err := store.SafeAbsPath(rel)
+		if err != nil {
+			t.Fatalf("SafeAbsPath(%q): %v", rel, err)
+		}
 		if _, err := os.Stat(abs); err != nil {
-			t.Fatalf("expected kept media file to remain: %v", err)
+			t.Fatalf("expected kept media file %s to remain: %v", rel, err)
 		}
 	}
 }

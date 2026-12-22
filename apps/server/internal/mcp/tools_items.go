@@ -35,9 +35,9 @@ type saveItemInput struct {
 }
 
 type findSimilarItemsInput struct {
-	Ref           string  `json:"ref" jsonschema:"Reference tag (e.g. pool:zpuqyq), short ID, UUID, or saved URL"`
-	Limit         int32   `json:"limit,omitempty" jsonschema:"Maximum number of similar items (default 8, max 30)"`
-	MinSimilarity float64 `json:"min_similarity,omitempty" jsonschema:"Minimum cosine similarity score between 0 and 1 (default 0.35)"`
+	Ref           string   `json:"ref" jsonschema:"Reference tag (e.g. pool:zpuqyq), short ID, UUID, or saved URL"`
+	Limit         int32    `json:"limit,omitempty" jsonschema:"Maximum number of similar items (default 8, max 30)"`
+	MinSimilarity *float64 `json:"min_similarity,omitempty" jsonschema:"Minimum cosine similarity score between 0 and 1 (default 0.35)"`
 }
 
 func registerItemTools(s *mcp.Server, deps Deps) {
@@ -197,9 +197,9 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			slog.Error("mcp find_similar_items get item failed", "err", err)
 			return nil, nil, errors.New("internal error")
 		}
-		minSim := in.MinSimilarity
-		if minSim <= 0 {
-			minSim = 0.35
+		minSim := 0.35
+		if in.MinSimilarity != nil {
+			minSim = *in.MinSimilarity
 		}
 		similar, err := deps.PoolSvc.FindSimilarItems(ctx, u.ID, rec.Item.ID, clampLimit(in.Limit, 8, 30), minSim)
 		if err != nil {
@@ -209,14 +209,15 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		results := make([]map[string]any, 0, len(similar))
 		for _, sm := range similar {
 			results = append(results, map[string]any{
-				"ref_tag":    "pool:" + sm.Item.ShortID,
-				"title":      sm.Item.Title,
-				"space":      sm.SpaceName,
-				"kind":       sm.Item.Kind,
-				"domain":     sm.Item.Domain,
-				"url":        sm.Item.Url,
-				"tags":       sm.Item.Tags,
-				"similarity": sm.Similarity,
+				"ref_tag":           "pool:" + sm.Item.ShortID,
+				"title":             sm.Item.Title,
+				"space":             sm.SpaceName,
+				"kind":              sm.Item.Kind,
+				"domain":            sm.Item.Domain,
+				"url":               sm.Item.Url,
+				"tags":              sm.Item.Tags,
+				"similarity":        sm.Similarity,
+				"is_near_duplicate": sm.IsNearDuplicate,
 			})
 		}
 		return jsonTextResult(map[string]any{

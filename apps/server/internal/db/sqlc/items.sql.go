@@ -1025,7 +1025,18 @@ SET
     END,
     title = COALESCE($3, title),
     user_note = COALESCE($4, user_note),
+    user_note_en = CASE
+        WHEN $4::text IS NOT NULL AND $4::text IS DISTINCT FROM user_note THEN ''
+        ELSE user_note_en
+    END,
     tags = COALESCE($5, tags),
+    embedding_status = CASE
+        WHEN ($3::text IS NOT NULL AND $3::text IS DISTINCT FROM title)
+          OR ($4::text IS NOT NULL AND $4::text IS DISTINCT FROM user_note)
+          OR ($5::text[] IS NOT NULL AND $5::text[] IS DISTINCT FROM tags)
+        THEN 'pending'
+        ELSE embedding_status
+    END,
     canvas_x = COALESCE($6, canvas_x),
     canvas_y = COALESCE($7, canvas_y),
     canvas_w = COALESCE($8, canvas_w),

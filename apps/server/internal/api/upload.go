@@ -44,6 +44,10 @@ func (s *Server) registerUpload(api huma.API, itemsLimiter *auth.IPRateLimiter) 
 		DefaultStatus: http.StatusCreated,
 		MaxBodyBytes:  MaxUploadBodyBytes,
 		Tags:          []string{"Items"},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Exact duplicate image returned (SHA-256 match)"},
+			"201": {Description: "New image item created"},
+		},
 	}, func(ctx context.Context, input *UploadItemInput) (*UploadItemOutput, error) {
 		if input.RawBody.Form != nil {
 			defer func() { _ = input.RawBody.Form.RemoveAll() }()

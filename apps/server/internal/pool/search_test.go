@@ -158,6 +158,9 @@ func insertVectorTestItem(t *testing.T, svc *Service, userID, spaceID uuid.UUID,
 	if err != nil {
 		t.Fatalf("create item %s: %v", title, err)
 	}
+	if err := svc.Queries.MarkEmbeddingsProcessing(ctx, []uuid.UUID{it.ID}); err != nil {
+		t.Fatalf("mark processing %s: %v", title, err)
+	}
 	if err := svc.Queries.SetItemEmbedding(ctx, db.SetItemEmbeddingParams{
 		ID:             it.ID,
 		Embedding:      vec,
@@ -226,5 +229,41 @@ func TestSearchSemanticTxIterativeScanAndIsolation(t *testing.T) {
 	}
 	if res.SearchMode != SearchModeLexical || len(res.Items) != 1 || res.Items[0].Item.ID != target {
 		t.Fatalf("unexpected lexical result: mode=%s items=%d", res.SearchMode, len(res.Items))
+	}
+
+	// Canvas-only update must NOT reset embedding_status.
+	x := 120.0
+	canvasUpd, err := svc.UpdateItem(ctx, UpdateItemInput{UserID: alice, ItemID: target, CanvasX: &x})
+	if err != nil {
+		t.Fatalf("UpdateItem canvas: %v", err)
+	}
+	if canvasUpd.Item.EmbeddingStatus != "done" {
+		t.Fatalf("canvas-only update reset embedding_status to %q, want done", canvasUpd.Item.EmbeddingStatus)
+	}
+
+	// Text/note update must clear stale user_note_en and reset embedding_status to pending.
+	newNote := "новая заметка"
+	textUpd, err := svc.UpdateItem(ctx, UpdateItemInput{UserID: alice, ItemID: target, UserNote: &newNote})
+	if err != nil {
+		t.Fatalf("UpdateItem note: %v", err)
+	}
+	if textUpd.Item.EmbeddingStatus != "pending" || textUpd.Item.UserNoteEn != "" {
+		t.Fatalf("note update got status=%q note_en=%q, want pending/empty", textUpd.Item.EmbeddingStatus, textUpd.Item.UserNoteEn)
+	}
+}
+
+func TestMergeRRFDuplicateIDs(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	idA, idB := uuid.New(), uuid.New()
+	rowA := db.ListItemsRow{Item: db.Item{ID: idA, Title: "A", CreatedAt: t0}}
+	rowB := db.ListItemsRow{Item: db.Item{ID: idB, Title: "B", CreatedAt: t0.Add(time.Minute)}}
+
+	merged := MergeRRF([]db.ListItemsRow{rowA, rowA, rowB}, []db.ListItemsRow{rowB, rowB}, 60)
+	if len(merged) != 2 {
+		t.Fatalf("len(merged) = %d, want 2", len(merged))
+	}
+	// Both A (1/61) and B (1/62 + 1/61) appear once; duplicate rowB must not double-count.
+	if merged[0].Item.ID != idB || merged[1].Item.ID != idA {
+		t.Fatalf("unexpected ordering: %v", []string{merged[0].Item.Title, merged[1].Item.Title})
 	}
 }

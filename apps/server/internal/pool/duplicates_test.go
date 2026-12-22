@@ -142,14 +142,55 @@ func TestExactMediaSHA256AndNearDuplicatesLivePG(t *testing.T) {
 		t.Fatalf("expected Bob's identical upload not to be flagged duplicate, dup=%v err=%v", bobRes.Duplicate, err)
 	}
 
+	// Force: true with nil Body must return ErrInvalidInput (never panic).
+	if _, err := svc.IngestImage(ctx, IngestImageInput{
+		UserID:  alice,
+		SpaceID: aliceSpace.ID,
+		Domain:  "upload",
+		Force:   true,
+		Body:    nil,
+	}); err == nil {
+		t.Fatal("expected error for Force:true with nil Body")
+	}
+
 	// Near-duplicate thresholds: cosine similarity ~0.95 triggers for image (0.94) but not web (0.96).
 	w := float32(math.Sqrt(1/(0.95*0.95) - 1)) // 1/sqrt(1+w^2) == 0.95
 	srcImg := insertVectorTestItem(t, svc, alice, aliceSpace.ID, "Src Img", "image", []string{}, makeNormalizedTestVec(0, 1, 0), "gemini-embedding-2")
-	_ = insertVectorTestItem(t, svc, alice, aliceSpace.ID, "Sim 0.95", "image", []string{}, makeNormalizedTestVec(0, 1, w), "gemini-embedding-2")
+	ownNear := insertVectorTestItem(t, svc, alice, aliceSpace.ID, "Sim 0.95", "image", []string{}, makeNormalizedTestVec(0, 1, w), "gemini-embedding-2")
 
-	imgDups, err := svc.FindNearDuplicates(ctx, alice, srcImg, "image", 5)
-	if err != nil || len(imgDups) != 1 {
-		t.Fatalf("expected 1 near-duplicate for image at 0.95, got %d err=%v", len(imgDups), err)
+	// Share Alice's space with Bob and add an identical-vector collaborator item:
+	// it must NOT be flagged IsNearDuplicate for Alice, and must NOT crowd out Alice's own match.
+	if _, err := svc.Pool.Exec(ctx, "INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'editor')", aliceSpace.ID, bob); err != nil {
+		t.Fatalf("add bob as editor: %v", err)
+	}
+	bobCollab := insertVectorTestItem(t, svc, bob, aliceSpace.ID, "Bob Collab Exact", "image", []string{}, makeNormalizedTestVec(0, 1, 0), "gemini-embedding-2")
+
+	simAll, err := svc.FindSimilarItems(ctx, alice, srcImg, 10, 0.35)
+	if err != nil {
+		t.Fatalf("FindSimilarItems with collaborator: %v", err)
+	}
+	var sawBob, sawOwn bool
+	for _, sm := range simAll {
+		if sm.Item.ID == bobCollab {
+			sawBob = true
+			if sm.IsNearDuplicate {
+				t.Fatal("collaborator item must NOT have IsNearDuplicate=true")
+			}
+		}
+		if sm.Item.ID == ownNear {
+			sawOwn = true
+			if !sm.IsNearDuplicate {
+				t.Fatal("own near-duplicate item must have IsNearDuplicate=true")
+			}
+		}
+	}
+	if !sawBob || !sawOwn {
+		t.Fatalf("expected both bobCollab (%v) and ownNear (%v) in similar results", sawBob, sawOwn)
+	}
+
+	imgDups, err := svc.FindNearDuplicates(ctx, alice, srcImg, "image", 1)
+	if err != nil || len(imgDups) != 1 || imgDups[0].Item.ID != ownNear {
+		t.Fatalf("expected Alice's ownNear %s even with closer collaborator item, got %+v err=%v", ownNear, imgDups, err)
 	}
 	webDups, err := svc.FindNearDuplicates(ctx, alice, srcImg, "web", 5)
 	if err != nil || len(webDups) != 0 {

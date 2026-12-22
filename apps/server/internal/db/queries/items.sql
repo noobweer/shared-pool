@@ -106,7 +106,18 @@ SET
     END,
     title = COALESCE(sqlc.narg('title'), title),
     user_note = COALESCE(sqlc.narg('user_note'), user_note),
+    user_note_en = CASE
+        WHEN sqlc.narg('user_note')::text IS NOT NULL AND sqlc.narg('user_note')::text IS DISTINCT FROM user_note THEN ''
+        ELSE user_note_en
+    END,
     tags = COALESCE(sqlc.narg('tags'), tags),
+    embedding_status = CASE
+        WHEN (sqlc.narg('title')::text IS NOT NULL AND sqlc.narg('title')::text IS DISTINCT FROM title)
+          OR (sqlc.narg('user_note')::text IS NOT NULL AND sqlc.narg('user_note')::text IS DISTINCT FROM user_note)
+          OR (sqlc.narg('tags')::text[] IS NOT NULL AND sqlc.narg('tags')::text[] IS DISTINCT FROM tags)
+        THEN 'pending'
+        ELSE embedding_status
+    END,
     canvas_x = COALESCE(sqlc.narg('canvas_x'), canvas_x),
     canvas_y = COALESCE(sqlc.narg('canvas_y'), canvas_y),
     canvas_w = COALESCE(sqlc.narg('canvas_w'), canvas_w),

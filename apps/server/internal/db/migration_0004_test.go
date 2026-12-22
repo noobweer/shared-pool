@@ -97,17 +97,44 @@ func TestMigration0004EmbeddingsAndQueueLivePG(t *testing.T) {
 
 	vec := make([]float32, 768)
 	vec[0] = 1
+	// SetItemEmbedding must NOT overwrite rows that are still 'pending' (prevents stale vector races).
+	if err := q.SetItemEmbedding(ctx, sqlc.SetItemEmbeddingParams{
+		ID: pendingEnrich.ID, Embedding: pgvector.NewVector(vec), EmbeddingModel: "gemini-embedding-2",
+	}); err != nil {
+		t.Fatalf("SetItemEmbedding pending guard: %v", err)
+	}
+	var st string
+	if err := p.QueryRow(ctx, "SELECT embedding_status FROM items WHERE id = $1", pendingEnrich.ID).Scan(&st); err != nil || st != "pending" {
+		t.Fatalf("expected status to stay pending before MarkEmbeddingsProcessing, got %q err=%v", st, err)
+	}
+	if err := q.MarkEmbeddingsProcessing(ctx, []uuid.UUID{pendingEnrich.ID}); err != nil {
+		t.Fatalf("MarkEmbeddingsProcessing: %v", err)
+	}
 	if err := q.SetItemEmbedding(ctx, sqlc.SetItemEmbeddingParams{
 		ID: pendingEnrich.ID, Embedding: pgvector.NewVector(vec), EmbeddingModel: "gemini-embedding-2",
 	}); err != nil {
 		t.Fatalf("SetItemEmbedding: %v", err)
 	}
+	if err := p.QueryRow(ctx, "SELECT embedding_status FROM items WHERE id = $1", pendingEnrich.ID).Scan(&st); err != nil || st != "done" {
+		t.Fatalf("expected status done after SetItemEmbedding, got %q err=%v", st, err)
+	}
+	// Backfill for the SAME model must NOT re-queue already-'done' items.
+	if n, err := q.ResetAllEmbeddingsPending(ctx, "gemini-embedding-2"); err != nil || n != 0 {
+		t.Fatalf("ResetAllEmbeddingsPending same model got n=%d err=%v, want 0", n, err)
+	}
+	// Backfill for a DIFFERENT model must re-queue mismatched 'done' items.
 	n, err := q.ResetAllEmbeddingsPending(ctx, "gemini-embedding-3")
-	if err != nil || n == 0 {
-		t.Fatalf("ResetAllEmbeddingsPending model mismatch got n=%d err=%v", n, err)
+	if err != nil || n != 1 {
+		t.Fatalf("ResetAllEmbeddingsPending model mismatch got n=%d err=%v, want 1", n, err)
+	}
+	if err := p.QueryRow(ctx, "SELECT embedding_status FROM items WHERE id = $1", pendingEnrich.ID).Scan(&st); err != nil || st != "pending" {
+		t.Fatalf("expected status pending after model-mismatch backfill, got %q err=%v", st, err)
 	}
 	if err := q.MarkEmbeddingsProcessing(ctx, []uuid.UUID{pendingEnrich.ID}); err != nil {
-		t.Fatalf("MarkEmbeddingsProcessing: %v", err)
+		t.Fatalf("MarkEmbeddingsProcessing 2: %v", err)
+	}
+	if err := p.QueryRow(ctx, "SELECT embedding_status FROM items WHERE id = $1", pendingEnrich.ID).Scan(&st); err != nil || st != "processing" {
+		t.Fatalf("expected status processing, got %q err=%v", st, err)
 	}
 
 	// Verify 0004 rollback and re-apply.

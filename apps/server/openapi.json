@@ -1378,6 +1378,9 @@
       "SimilarItemDTO": {
         "additionalProperties": false,
         "properties": {
+          "is_near_duplicate": {
+            "type": "boolean"
+          },
           "item": {
             "$ref": "#/components/schemas/ItemDTO"
           },
@@ -2630,6 +2633,9 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Exact duplicate image returned (SHA-256 match)"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -2638,17 +2644,7 @@
                 }
               }
             },
-            "description": "Created"
-          },
-          "default": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorModel"
-                }
-              }
-            },
-            "description": "Error"
+            "description": "New image item created"
           }
         },
         "tags": [

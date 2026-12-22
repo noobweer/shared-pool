@@ -1,9 +1,14 @@
 package ai
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"log/slog"
 	"math"
@@ -16,6 +21,7 @@ import (
 	"github.com/pgvector/pgvector-go"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/media"
+	_ "golang.org/x/image/webp"
 	"google.golang.org/genai"
 )
 
@@ -150,7 +156,9 @@ func (s *Service) buildItemEmbedContent(it db.Item) *genai.Content {
 				data, rErr := io.ReadAll(io.LimitReader(f, maxEmbedImageBytes+1))
 				_ = f.Close()
 				if rErr == nil && len(data) > 0 && len(data) <= maxEmbedImageBytes {
-					parts = append(parts, genai.NewPartFromBytes(data, media.ImageMIMEType(it.ThumbPath)))
+					if imgBytes, imgMIME, ok := prepareEmbedImageBytes(data, media.ImageMIMEType(it.ThumbPath)); ok {
+						parts = append(parts, genai.NewPartFromBytes(imgBytes, imgMIME))
+					}
 				}
 			}
 		}
@@ -159,6 +167,28 @@ func (s *Service) buildItemEmbedContent(it db.Item) *genai.Content {
 		return nil
 	}
 	return &genai.Content{Role: genai.RoleUser, Parts: parts}
+}
+
+// prepareEmbedImageBytes ensures inline images sent to Gemini Developer API's gemini-embedding-2
+// use PNG or JPEG (AI Studio docs specify PNG/JPEG only for embedContent, whereas stored UI
+// thumbnails are often lossless WebP).
+func prepareEmbedImageBytes(data []byte, mime string) ([]byte, string, bool) {
+	if mime == "image/jpeg" || mime == "image/png" {
+		return data, mime, true
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", false
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err == nil && pngBuf.Len() <= maxEmbedImageBytes {
+		return pngBuf.Bytes(), "image/png", true
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 85}); err == nil && jpgBuf.Len() <= maxEmbedImageBytes {
+		return jpgBuf.Bytes(), "image/jpeg", true
+	}
+	return nil, "", false
 }
 
 func embedConfig() *genai.EmbedContentConfig {
@@ -350,6 +380,22 @@ func (s *Service) processEmbeddingBatch(ctx context.Context) {
 	}
 
 	if vectors == nil {
+		if ctx.Err() != nil {
+			slog.Info("embedding batch canceled during shutdown; resetting to pending", "count", len(validItems))
+			resetPending(validItems)
+			return
+		}
+		if isTransientEmbedError(err) {
+			slog.Warn("transient gemini embedding batch failure; resetting to pending with backoff", "count", len(validItems), "err", err)
+			resetPending(validItems)
+			s.embedFailCount++
+			backoff := time.Duration(min(s.embedFailCount*15, 180)) * time.Second
+			select {
+			case <-ctx.Done():
+			case <-time.After(backoff):
+			}
+			return
+		}
 		slog.Warn("gemini embedding batch failed, falling back to single-item", "count", len(validItems), "err", err)
 		s.embedItemsIndividually(ctx, client, validItems, contents)
 		return
@@ -359,41 +405,93 @@ func (s *Service) processEmbeddingBatch(ctx context.Context) {
 	s.persistEmbeddings(ctx, validItems, vectors)
 }
 
-func (s *Service) embedItemsIndividually(ctx context.Context, client *genai.Client, items []db.Item, contents []*genai.Content) {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+func isTransientEmbedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"429", "resource_exhausted", "quota", "rate limit",
+		"500", "502", "503", "504", "unavailable", "internal error", "deadline exceeded",
+		"401", "403", "unauthenticated", "permission_denied", "api key",
+		"timeout", "connection refused", "connection reset", "eof", "temporary",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) resetItemPendingWithFreshCtx(baseCtx context.Context, id uuid.UUID) {
+	wCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 5*time.Second)
 	defer cancel()
+	if err := s.queries.ResetItemEmbeddingPending(wCtx, id); err != nil {
+		slog.Warn("reset item embedding pending failed", "item_id", id, "err", err)
+	}
+}
+
+func (s *Service) markItemEmbedStatusWithFreshCtx(baseCtx context.Context, id uuid.UUID, status string) {
+	wCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 5*time.Second)
+	defer cancel()
+	if err := s.queries.MarkItemEmbeddingStatus(wCtx, db.MarkItemEmbeddingStatusParams{
+		ID:              id,
+		EmbeddingStatus: status,
+	}); err != nil {
+		slog.Warn("mark item embedding status failed", "item_id", id, "status", status, "err", err)
+	}
+}
+
+func (s *Service) embedItemsIndividually(ctx context.Context, client *genai.Client, items []db.Item, contents []*genai.Content) {
 	okCount := 0
 	anyTransient := false
 
 	for i, it := range items {
+		if ctx.Err() != nil {
+			for _, rem := range items[i:] {
+				s.resetItemPendingWithFreshCtx(ctx, rem.ID)
+			}
+			return
+		}
 		callCtx, cCancel := context.WithTimeout(ctx, 15*time.Second)
 		resp, err := client.Models.EmbedContent(callCtx, s.embeddingModel, []*genai.Content{contents[i]}, embedConfig())
 		cCancel()
+		if ctx.Err() != nil {
+			for _, rem := range items[i:] {
+				s.resetItemPendingWithFreshCtx(ctx, rem.ID)
+			}
+			return
+		}
+		if err != nil && isTransientEmbedError(err) {
+			slog.Warn("transient single item embedding failure; resetting batch remainder", "item_id", it.ID, "err", err)
+			anyTransient = true
+			for _, rem := range items[i:] {
+				s.resetItemPendingWithFreshCtx(ctx, rem.ID)
+			}
+			break
+		}
 		if err != nil || resp == nil || len(resp.Embeddings) == 0 || resp.Embeddings[0] == nil {
 			slog.Warn("single item embedding failed", "item_id", it.ID, "err", err)
 			anyTransient = true
 			if s.consumeEmbedRetryOnce(it.ID) {
-				_ = s.queries.ResetItemEmbeddingPending(writeCtx, it.ID)
+				s.resetItemPendingWithFreshCtx(ctx, it.ID)
 			} else {
-				_ = s.queries.MarkItemEmbeddingStatus(writeCtx, db.MarkItemEmbeddingStatusParams{
-					ID:              it.ID,
-					EmbeddingStatus: "failed",
-				})
+				s.markItemEmbedStatusWithFreshCtx(ctx, it.ID, "failed")
 			}
 			continue
 		}
 		vals := resp.Embeddings[0].Values
 		if vErr := validateEmbeddingVector(vals); vErr != nil {
 			slog.Warn("invalid single item embedding", "item_id", it.ID, "err", vErr)
-			_ = s.queries.MarkItemEmbeddingStatus(writeCtx, db.MarkItemEmbeddingStatusParams{
-				ID:              it.ID,
-				EmbeddingStatus: "failed",
-			})
+			s.markItemEmbedStatusWithFreshCtx(ctx, it.ID, "failed")
 			continue
 		}
-		if sErr := s.saveSingleEmbedding(writeCtx, it.ID, vals); sErr != nil {
+		wCtx, wCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		sErr := s.saveSingleEmbedding(wCtx, it.ID, vals)
+		wCancel()
+		if sErr != nil {
 			slog.Warn("persist single embedding failed", "item_id", it.ID, "err", sErr)
-			_ = s.queries.ResetItemEmbeddingPending(writeCtx, it.ID)
+			s.resetItemPendingWithFreshCtx(ctx, it.ID)
 			continue
 		}
 		okCount++
@@ -411,13 +509,14 @@ func (s *Service) embedItemsIndividually(ctx context.Context, client *genai.Clie
 }
 
 func (s *Service) persistEmbeddings(ctx context.Context, items []db.Item, vectors [][]float32) {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
 	saved := 0
 	for i, it := range items {
-		if err := s.saveSingleEmbedding(writeCtx, it.ID, vectors[i]); err != nil {
+		wCtx, wCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := s.saveSingleEmbedding(wCtx, it.ID, vectors[i])
+		wCancel()
+		if err != nil {
 			slog.Warn("persist embedding failed", "item_id", it.ID, "err", err)
-			_ = s.queries.ResetItemEmbeddingPending(writeCtx, it.ID)
+			s.resetItemPendingWithFreshCtx(ctx, it.ID)
 			continue
 		}
 		saved++

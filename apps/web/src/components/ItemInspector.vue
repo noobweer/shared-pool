@@ -57,8 +57,11 @@ const deleting = ref(false)
 const reEnriching = ref(false)
 const imgFailed = ref(false)
 const confirmDeleteOpen = ref(false)
+const pendingSimilarItem = ref<Item | null>(null)
 const similarItems = ref<SimilarItemEntry[]>([])
 let loadedItemId: string | null = null
+let lastUpdatedAt = ''
+let lastEnrichStatus = ''
 let similarAbort: AbortController | null = null
 
 async function loadSimilarItems(id: string) {
@@ -83,12 +86,33 @@ async function loadSimilarItems(id: string) {
   }
 }
 
+function selectSimilarItem(it: Item) {
+  if (isDirty.value) {
+    pendingSimilarItem.value = it
+    return
+  }
+  app.openItem(it.id)
+}
+
+function confirmDiscardAndOpen() {
+  const target = pendingSimilarItem.value
+  pendingSimilarItem.value = null
+  if (target) {
+    title.value = props.item?.title ?? ''
+    userNote.value = props.item?.user_note ?? ''
+    spaceId.value = props.item?.space_id ?? ''
+    tags.value = [...(props.item?.tags ?? [])]
+    tagDraft.value = ''
+    app.openItem(target.id)
+  }
+}
+
 onBeforeUnmount(() => {
   similarAbort?.abort()
 })
 
 function preventWhenSubOverlay(e: Event) {
-  if (app.lightboxItem || confirmDeleteOpen.value) {
+  if (app.lightboxItem || confirmDeleteOpen.value || pendingSimilarItem.value) {
     e.preventDefault()
   }
 }
@@ -127,12 +151,19 @@ watch(
   (it) => {
     if (!it) {
       loadedItemId = null
+      lastUpdatedAt = ''
+      lastEnrichStatus = ''
       imgFailed.value = false
+      pendingSimilarItem.value = null
       similarAbort?.abort()
       similarItems.value = []
       return
     }
     const isNewItem = it.id !== loadedItemId
+    const metadataChanged =
+      !isNewItem && (it.updated_at !== lastUpdatedAt || it.enrichment_status !== lastEnrichStatus)
+    lastUpdatedAt = it.updated_at
+    lastEnrichStatus = it.enrichment_status
     if (!isNewItem && isDirty.value) return
     loadedItemId = it.id
     imgFailed.value = false
@@ -143,6 +174,8 @@ watch(
     tagDraft.value = ''
     if (isNewItem) {
       similarItems.value = []
+      void loadSimilarItems(it.id)
+    } else if (metadataChanged) {
       void loadSimilarItems(it.id)
     }
   },
@@ -211,6 +244,7 @@ async function saveChanges() {
 async function confirmDelete() {
   if (!props.item || deleting.value || saving.value) return
   deleting.value = true
+  similarAbort?.abort()
   const id = props.item.id
   try {
     const { error, response } = await api.DELETE('/api/v1/items/{id}', {
@@ -296,11 +330,7 @@ async function triggerReEnrich() {
               @add-tag="addTagFromDraft"
               @remove-tag="removeTag"
             />
-            <SimilarItemsSection
-              :items="similarItems"
-              :source-kind="item.kind"
-              @select="(it: Item) => app.openItem(it.id)"
-            />
+            <SimilarItemsSection :items="similarItems" @select="selectSimilarItem" />
           </div>
 
           <div
@@ -375,11 +405,7 @@ async function triggerReEnrich() {
               @add-tag="addTagFromDraft"
               @remove-tag="removeTag"
             />
-            <SimilarItemsSection
-              :items="similarItems"
-              :source-kind="item.kind"
-              @select="(it: Item) => app.openItem(it.id)"
-            />
+            <SimilarItemsSection :items="similarItems" @select="selectSimilarItem" />
 
             <button
               v-if="isDirty"
@@ -437,6 +463,41 @@ async function triggerReEnrich() {
             @click.prevent="confirmDelete"
           >
             {{ deleting ? 'Deleting…' : 'Delete' }}
+          </AlertDialogAction>
+        </div>
+      </AlertDialogContent>
+    </AlertDialogPortal>
+  </AlertDialogRoot>
+
+  <!-- Unsaved Changes Confirmation when navigating via Similar references -->
+  <AlertDialogRoot
+    :open="pendingSimilarItem !== null"
+    @update:open="(v) => !v && (pendingSimilarItem = null)"
+  >
+    <AlertDialogPortal>
+      <AlertDialogOverlay
+        class="sp-backdrop fixed inset-0 z-[var(--z-popover)] bg-black/45 backdrop-blur-[1px]"
+      />
+      <AlertDialogContent
+        class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+      >
+        <AlertDialogTitle class="text-[16px] font-semibold text-balance">
+          Discard unsaved changes?
+        </AlertDialogTitle>
+        <AlertDialogDescription class="mt-1.5 text-[13.5px] text-[var(--fg-secondary)] text-pretty">
+          You have unsaved edits on this reference. Switching now will discard them.
+        </AlertDialogDescription>
+        <div class="mt-5 flex justify-end gap-2">
+          <AlertDialogCancel
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            Keep editing
+          </AlertDialogCancel>
+          <AlertDialogAction
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white"
+            @click.prevent="confirmDiscardAndOpen"
+          >
+            Discard &amp; open
           </AlertDialogAction>
         </div>
       </AlertDialogContent>

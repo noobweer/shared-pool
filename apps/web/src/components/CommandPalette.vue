@@ -45,6 +45,7 @@ const activeIndex = ref(0)
 const failedImgIds = reactive<Record<string, boolean>>({})
 const rowElMap = new Map<string, HTMLElement>()
 let searchAbort: AbortController | null = null
+let resettingOnOpen = false
 
 const searchModeLabels: Record<'auto' | 'lexical' | 'semantic', string> = {
   auto: 'Auto',
@@ -55,17 +56,19 @@ const searchModeLabels: Record<'auto' | 'lexical' | 'semantic', string> = {
 function cycleSearchMode() {
   const order: ('auto' | 'lexical' | 'semantic')[] = ['auto', 'semantic', 'lexical']
   const next = order[(order.indexOf(searchMode.value) + 1) % order.length] ?? 'auto'
+  cancelScheduledSearch()
   searchMode.value = next
+  effectiveSearchMode.value = ''
   if (props.open && query.value.trim()) {
     void executeSearch(query.value)
   }
 }
 
-function setRowRef(id: string, el: Element | ComponentPublicInstance | null) {
+function setRowRef(key: string, el: Element | ComponentPublicInstance | null) {
   if (el instanceof HTMLElement) {
-    rowElMap.set(id, el)
+    rowElMap.set(key, el)
   } else {
-    rowElMap.delete(id)
+    rowElMap.delete(key)
   }
 }
 
@@ -103,14 +106,22 @@ async function executeSearch(q: string) {
   loading.value = true
   searchError.value = false
   try {
+    const trimmed = q.trim()
     const { data, error } = await api.GET('/api/v1/items', {
-      params: { query: { q: q.trim() || undefined, mode: searchMode.value, limit: 12 } },
+      params: {
+        query: {
+          q: trimmed || undefined,
+          mode: searchMode.value,
+          limit: trimmed ? 12 : 3,
+        },
+      },
       signal: controller.signal,
     })
     if (controller.signal.aborted) return
     if (error) {
       results.value = []
       effectiveSearchMode.value = ''
+      activeIndex.value = 0
       searchError.value = true
       hasFetched.value = true
       return
@@ -123,6 +134,7 @@ async function executeSearch(q: string) {
     if (!controller.signal.aborted) {
       results.value = []
       effectiveSearchMode.value = ''
+      activeIndex.value = 0
       searchError.value = true
       hasFetched.value = true
     }
@@ -149,6 +161,7 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
+      resettingOnOpen = query.value !== ''
       query.value = ''
       effectiveSearchMode.value = ''
       results.value = []
@@ -158,6 +171,9 @@ watch(
       activeIndex.value = 0
       Object.keys(failedImgIds).forEach((k) => delete failedImgIds[k])
       void executeSearch('')
+      nextTick(() => {
+        resettingOnOpen = false
+      })
     } else {
       cancelScheduledSearch()
       rowElMap.clear()
@@ -166,7 +182,8 @@ watch(
 )
 
 watch(query, (q) => {
-  if (!props.open) return
+  if (!props.open || resettingOnOpen) return
+  effectiveSearchMode.value = ''
   loading.value = true
   searchError.value = false
   runSearch(q)
@@ -185,9 +202,9 @@ function pickSpace(id: string) {
 function scrollActiveIntoView() {
   const key =
     activeIndex.value < results.value.length
-      ? results.value[activeIndex.value]?.id
-      : matchingSpaces.value[activeIndex.value - results.value.length]?.id
-  if (!key) return
+      ? `item:${results.value[activeIndex.value]?.id ?? ''}`
+      : `space:${matchingSpaces.value[activeIndex.value - results.value.length]?.id ?? ''}`
+  if (key.endsWith(':')) return
   nextTick(() => rowElMap.get(key)?.scrollIntoView({ block: 'nearest' }))
 }
 
@@ -228,12 +245,15 @@ function onInputKeydown(e: KeyboardEvent) {
         class="sp-overlay fixed top-[14%] left-1/2 z-[var(--z-modal)] w-[calc(100vw-24px)] max-w-[540px] -translate-x-1/2 overflow-hidden rounded-2xl focus:outline-none"
       >
         <DialogTitle class="sr-only">Command palette</DialogTitle>
+        <span class="sr-only" aria-live="polite">
+          Search mode: {{ searchModeLabels[searchMode] }}
+        </span>
 
-        <div class="flex items-center gap-2.5 border-b border-[var(--border-hair)] px-3.5 py-2.5">
+        <div class="flex items-center gap-2 border-b border-[var(--border-hair)] px-3.5 py-2.5">
           <label for="command-palette-search" class="sr-only">
             Search saved references, tags, notes, or spaces
           </label>
-          <SolarMagniferLinear aria-hidden="true" class="size-4 text-[var(--fg-muted)]" />
+          <SolarMagniferLinear aria-hidden="true" class="size-4 shrink-0 text-[var(--fg-muted)]" />
           <input
             id="command-palette-search"
             v-model="query"
@@ -245,25 +265,27 @@ function onInputKeydown(e: KeyboardEvent) {
             :aria-activedescendant="activeOptionId"
             autofocus
             placeholder="Search saved references, tags, notes, or spaces…"
-            class="w-full bg-transparent text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+            class="min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
             @keydown="onInputKeydown"
           />
           <button
             type="button"
-            class="pressable shrink-0 cursor-pointer rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+            class="pressable flex min-h-7 shrink-0 cursor-pointer items-center rounded-md bg-[var(--bg-subtle)] px-2.5 font-mono text-[10.5px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)] sm:min-h-6"
             :title="`Search mode: ${searchModeLabels[searchMode]} (click to switch)`"
             :aria-label="`Search mode: ${searchModeLabels[searchMode]}. Switch mode`"
+            @mousedown.prevent
             @click="cycleSearchMode"
           >
             {{ searchModeLabels[searchMode] }}
           </button>
-          <kbd class="sp-kbd">Esc</kbd>
+          <kbd class="sp-kbd hidden sm:inline-flex">Esc</kbd>
         </div>
 
         <div
           id="command-palette-listbox"
           role="listbox"
           aria-label="Search results"
+          :aria-busy="loading"
           class="max-h-[60dvh] overflow-y-auto p-1.5"
         >
           <!-- Matching items -->
@@ -277,7 +299,7 @@ function onInputKeydown(e: KeyboardEvent) {
                   query.trim() &&
                   (effectiveSearchMode === 'hybrid' || effectiveSearchMode === 'semantic')
                 "
-                class="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide bg-[var(--accent-tint)] text-[var(--focus-ring)]"
+                class="rounded bg-[var(--accent-tint)] px-1.5 py-0.5 font-mono text-[10px] tracking-wide text-[var(--focus-ring)] uppercase"
               >
                 {{ effectiveSearchMode }}
               </span>
@@ -286,7 +308,7 @@ function onInputKeydown(e: KeyboardEvent) {
               v-for="(item, idx) in results"
               :id="`cmd-item-${item.id}`"
               :key="item.id"
-              :ref="(el) => setRowRef(item.id, el)"
+              :ref="(el) => setRowRef(`item:${item.id}`, el)"
               role="option"
               :aria-selected="idx === activeIndex"
               class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 transition-colors"
@@ -362,7 +384,7 @@ function onInputKeydown(e: KeyboardEvent) {
                 v-for="(sp, sIdx) in matchingSpaces"
                 :id="`cmd-space-${sp.id}`"
                 :key="sp.id"
-                :ref="(el) => setRowRef(sp.id, el)"
+                :ref="(el) => setRowRef(`space:${sp.id}`, el)"
                 role="option"
                 :aria-selected="activeIndex === results.length + sIdx"
                 type="button"

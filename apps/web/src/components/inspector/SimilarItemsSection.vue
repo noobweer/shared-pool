@@ -7,11 +7,11 @@ import { resolveMediaUrl } from '@/lib/api'
 export interface SimilarItemEntry {
   item: Item
   similarity: number
+  is_near_duplicate?: boolean
 }
 
 const props = defineProps<{
   items: SimilarItemEntry[]
-  sourceKind?: string
 }>()
 
 const emit = defineEmits<{
@@ -20,14 +20,10 @@ const emit = defineEmits<{
 
 const failedIds = reactive<Record<string, boolean>>({})
 
-const dupThreshold = computed(() => (props.sourceKind === 'image' ? 0.94 : 0.96))
-
-const hasNearDuplicate = computed(() =>
-  props.items.some((entry) => entry.similarity >= dupThreshold.value),
-)
+const hasNearDuplicate = computed(() => props.items.some((entry) => entry.is_near_duplicate))
 
 watch(
-  () => props.items,
+  () => props.items.map((e) => e.item.id).join(','),
   () => {
     for (const k of Object.keys(failedIds)) {
       delete failedIds[k]
@@ -37,13 +33,20 @@ watch(
 </script>
 
 <template>
-  <section v-if="items.length > 0" class="border-t border-[var(--border-hair)] pt-4">
+  <section
+    v-if="items.length > 0"
+    aria-labelledby="similar-refs-heading"
+    class="border-t border-[var(--border-hair)] pt-4"
+  >
     <div class="mb-2.5 flex items-center justify-between gap-2">
-      <h3 class="text-[12px] font-medium text-[var(--fg-secondary)]">Similar references</h3>
+      <h3 id="similar-refs-heading" class="text-[12px] font-medium text-[var(--fg-secondary)]">
+        Similar references
+      </h3>
       <div class="flex items-center gap-1.5">
         <span
           v-if="hasNearDuplicate"
-          class="rounded bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--focus-ring)]"
+          role="status"
+          class="rounded bg-[var(--danger-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--danger)]"
         >
           Possible duplicate
         </span>
@@ -59,18 +62,16 @@ watch(
         type="button"
         class="pressable group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-[var(--bg-subtle)]/50 text-left hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
         :class="
-          entry.similarity >= dupThreshold
-            ? 'border-[var(--focus-ring)]/50'
-            : 'border-[var(--border-hair)]'
+          entry.is_near_duplicate ? 'border-[var(--danger)]/50' : 'border-[var(--border-hair)]'
         "
-        :title="`${entry.item.title || entry.item.domain} · ${Math.round(entry.similarity * 100)}% match${entry.similarity >= dupThreshold ? ' (possible duplicate)' : ''}`"
+        :aria-label="`${entry.item.title || entry.item.domain}, ${Math.round(entry.similarity * 100)}% match${entry.is_near_duplicate ? ', possible duplicate' : ''}`"
         @click="emit('select', entry.item)"
       >
         <div class="relative aspect-square w-full overflow-hidden bg-[var(--bg-subtle)]">
           <img
             v-if="(entry.item.thumb_url || entry.item.media_url) && !failedIds[entry.item.id]"
             :src="resolveMediaUrl(entry.item.thumb_url || entry.item.media_url)"
-            :alt="entry.item.title || 'Similar reference'"
+            alt=""
             loading="lazy"
             class="size-full object-cover"
             @error="failedIds[entry.item.id] = true"
@@ -79,6 +80,7 @@ watch(
             <KindIcon :name="entry.item.kind" size="size-5" />
           </div>
           <span
+            aria-hidden="true"
             class="absolute right-1 bottom-1 rounded bg-black/65 px-1 py-0.5 font-mono text-[9.5px] font-medium text-white tabular-nums backdrop-blur-xs"
           >
             {{ Math.round(entry.similarity * 100) }}%

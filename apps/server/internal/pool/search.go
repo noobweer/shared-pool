@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -91,7 +92,11 @@ func (s *Service) searchSemanticTx(ctx context.Context, f ListItemsFilter, query
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rbCtx)
+	}()
 
 	if _, err := tx.Exec(ctx, "SET LOCAL hnsw.iterative_scan = relaxed_order"); err != nil {
 		return nil, fmt.Errorf("set iterative_scan: %w", err)
@@ -237,20 +242,32 @@ func MergeRRF(lexRows, semRows []db.ListItemsRow, k float64) []db.ListItemsRow {
 		lexRank int // -1 if absent
 	}
 	byID := make(map[uuid.UUID]*entry, len(lexRows)+len(semRows))
-	for i, r := range lexRows {
+	seenLex := make(map[uuid.UUID]struct{}, len(lexRows))
+	for _, r := range lexRows {
+		if _, dup := seenLex[r.Item.ID]; dup {
+			continue
+		}
+		rank := len(seenLex)
+		seenLex[r.Item.ID] = struct{}{}
 		byID[r.Item.ID] = &entry{
 			row:     r,
-			score:   1.0 / (k + float64(i+1)),
-			lexRank: i,
+			score:   1.0 / (k + float64(rank+1)),
+			lexRank: rank,
 		}
 	}
-	for i, r := range semRows {
+	seenSem := make(map[uuid.UUID]struct{}, len(semRows))
+	for _, r := range semRows {
+		if _, dup := seenSem[r.Item.ID]; dup {
+			continue
+		}
+		rank := len(seenSem)
+		seenSem[r.Item.ID] = struct{}{}
 		if e, ok := byID[r.Item.ID]; ok {
-			e.score += 1.0 / (k + float64(i+1))
+			e.score += 1.0 / (k + float64(rank+1))
 		} else {
 			byID[r.Item.ID] = &entry{
 				row:     r,
-				score:   1.0 / (k + float64(i+1)),
+				score:   1.0 / (k + float64(rank+1)),
 				lexRank: -1,
 			}
 		}
