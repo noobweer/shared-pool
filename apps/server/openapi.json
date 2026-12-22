@@ -936,6 +936,9 @@
               "array",
               "null"
             ]
+          },
+          "search_mode": {
+            "type": "string"
           }
         },
         "required": [
@@ -2408,6 +2411,21 @@
             "name": "q",
             "schema": {
               "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "mode",
+            "schema": {
+              "default": "auto",
+              "enum": [
+                "auto",
+                "lexical",
+                "semantic"
+              ],
+              "maxLength": 16,
               "type": "string"
             }
           },

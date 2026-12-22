@@ -18,13 +18,15 @@ type ListItemsInput struct {
 	Kind    string `query:"kind" maxLength:"32"`
 	Tag     string `query:"tag" maxLength:"64"`
 	Query   string `query:"q" maxLength:"200"`
+	Mode    string `query:"mode" default:"auto" enum:"auto,lexical,semantic" maxLength:"16"`
 	Limit   int32  `query:"limit" default:"60" minimum:"1" maximum:"200"`
 	Offset  int32  `query:"offset" default:"0" minimum:"0" maximum:"100000"`
 }
 
 type ListItemsOutput struct {
 	Body struct {
-		Items []ItemDTO `json:"items"`
+		Items      []ItemDTO `json:"items"`
+		SearchMode string    `json:"search_mode,omitempty"`
 	}
 }
 
@@ -95,12 +97,13 @@ func (s *Server) registerItems(api huma.API, itemsLimiter *auth.IPRateLimiter) {
 			return nil, huma.Error400BadRequest("invalid space_id")
 		}
 
-		rows, err := s.PoolSvc.ListItems(ctx, pool.ListItemsFilter{
+		res, err := s.PoolSvc.SearchItems(ctx, pool.ListItemsFilter{
 			UserID:  u.ID,
 			SpaceID: spacePtr,
 			Kind:    input.Kind,
 			Tag:     input.Tag,
 			Query:   input.Query,
+			Mode:    input.Mode,
 			Limit:   input.Limit,
 			Offset:  input.Offset,
 		})
@@ -108,8 +111,9 @@ func (s *Server) registerItems(api huma.API, itemsLimiter *auth.IPRateLimiter) {
 			return nil, internalErr("list items", err)
 		}
 		out := &ListItemsOutput{}
-		out.Body.Items = make([]ItemDTO, 0, len(rows))
-		for _, r := range rows {
+		out.Body.SearchMode = res.SearchMode
+		out.Body.Items = make([]ItemDTO, 0, len(res.Items))
+		for _, r := range res.Items {
 			out.Body.Items = append(out.Body.Items, listRowToDTO(r))
 		}
 		return out, nil

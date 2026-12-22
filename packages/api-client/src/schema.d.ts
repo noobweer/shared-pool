@@ -788,6 +788,7 @@ export interface components {
        */
       readonly $schema?: string
       items: components['schemas']['ItemDTO'][] | null
+      search_mode?: string
     }
     ListSectionsOutputBody: {
       /**
@@ -1647,6 +1648,7 @@ export interface operations {
         kind?: string
         tag?: string
         q?: string
+        mode?: 'auto' | 'lexical' | 'semantic'
         limit?: number
         offset?: number
       }

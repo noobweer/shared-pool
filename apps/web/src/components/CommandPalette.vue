@@ -35,6 +35,8 @@ const { copyRef } = useCopyTag()
 const { toggleTheme } = useTheme()
 
 const query = ref('')
+const searchMode = ref<'auto' | 'lexical' | 'semantic'>('auto')
+const effectiveSearchMode = ref<string>('')
 const results = ref<Item[]>([])
 const loading = ref(false)
 const hasFetched = ref(false)
@@ -43,6 +45,21 @@ const activeIndex = ref(0)
 const failedImgIds = reactive<Record<string, boolean>>({})
 const rowElMap = new Map<string, HTMLElement>()
 let searchAbort: AbortController | null = null
+
+const searchModeLabels: Record<'auto' | 'lexical' | 'semantic', string> = {
+  auto: 'Auto',
+  lexical: 'Text',
+  semantic: 'Semantic',
+}
+
+function cycleSearchMode() {
+  const order: ('auto' | 'lexical' | 'semantic')[] = ['auto', 'semantic', 'lexical']
+  const next = order[(order.indexOf(searchMode.value) + 1) % order.length] ?? 'auto'
+  searchMode.value = next
+  if (props.open && query.value.trim()) {
+    void executeSearch(query.value)
+  }
+}
 
 function setRowRef(id: string, el: Element | ComponentPublicInstance | null) {
   if (el instanceof HTMLElement) {
@@ -87,22 +104,25 @@ async function executeSearch(q: string) {
   searchError.value = false
   try {
     const { data, error } = await api.GET('/api/v1/items', {
-      params: { query: { q: q.trim() || undefined, limit: 12 } },
+      params: { query: { q: q.trim() || undefined, mode: searchMode.value, limit: 12 } },
       signal: controller.signal,
     })
     if (controller.signal.aborted) return
     if (error) {
       results.value = []
+      effectiveSearchMode.value = ''
       searchError.value = true
       hasFetched.value = true
       return
     }
     results.value = data?.items ?? []
+    effectiveSearchMode.value = data?.search_mode ?? ''
     activeIndex.value = 0
     hasFetched.value = true
   } catch {
     if (!controller.signal.aborted) {
       results.value = []
+      effectiveSearchMode.value = ''
       searchError.value = true
       hasFetched.value = true
     }
@@ -130,6 +150,7 @@ watch(
   (isOpen) => {
     if (isOpen) {
       query.value = ''
+      effectiveSearchMode.value = ''
       results.value = []
       searchError.value = false
       hasFetched.value = false
@@ -227,6 +248,15 @@ function onInputKeydown(e: KeyboardEvent) {
             class="w-full bg-transparent text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
             @keydown="onInputKeydown"
           />
+          <button
+            type="button"
+            class="pressable shrink-0 cursor-pointer rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+            :title="`Search mode: ${searchModeLabels[searchMode]} (click to switch)`"
+            :aria-label="`Search mode: ${searchModeLabels[searchMode]}. Switch mode`"
+            @click="cycleSearchMode"
+          >
+            {{ searchModeLabels[searchMode] }}
+          </button>
           <kbd class="sp-kbd">Esc</kbd>
         </div>
 
@@ -238,8 +268,19 @@ function onInputKeydown(e: KeyboardEvent) {
         >
           <!-- Matching items -->
           <div v-if="results.length > 0" class="mb-2">
-            <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
-              {{ query.trim() ? 'Matches' : 'Recent saves' }}
+            <div
+              class="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]"
+            >
+              <span>{{ query.trim() ? 'Matches' : 'Recent saves' }}</span>
+              <span
+                v-if="
+                  query.trim() &&
+                  (effectiveSearchMode === 'hybrid' || effectiveSearchMode === 'semantic')
+                "
+                class="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide bg-[var(--accent-tint)] text-[var(--focus-ring)]"
+              >
+                {{ effectiveSearchMode }}
+              </span>
             </div>
             <div
               v-for="(item, idx) in results"
