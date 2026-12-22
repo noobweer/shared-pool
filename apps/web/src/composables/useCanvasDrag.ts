@@ -42,9 +42,12 @@ export function useCanvasDrag(opts: UseCanvasDragOptions) {
       activeDragCleanup()
       activeDragCleanup = null
     }
+    const cancelledId = draggingItemId.value
     draggingItemId.value = null
     if (inFlightSaves.value === 0) {
       clearOverrides()
+    } else if (cancelledId) {
+      delete itemPosOverrides[cancelledId]
     }
   }
 

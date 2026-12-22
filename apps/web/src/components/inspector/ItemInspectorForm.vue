@@ -3,7 +3,7 @@ import type { Item, Space } from '@shared-pool/api-client'
 import { computed } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import SpaceSelect from '@/components/ui/SpaceSelect.vue'
-import { resolveMediaUrl } from '@/lib/api'
+import { resolveMediaUrl, safeHttpUrl } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 
 const props = defineProps<{
@@ -27,6 +27,14 @@ const emit = defineEmits<{
 }>()
 
 const prefix = props.mobile ? 'mobile-inspector' : 'inspector'
+
+const safeItemUrl = computed(() => safeHttpUrl(props.item.url))
+
+function onTagKeydown(e: KeyboardEvent) {
+  if (e.isComposing) return
+  e.preventDefault()
+  emit('addTag')
+}
 
 const imageAspectStyle = computed(() => {
   if (props.item.media_width > 0 && props.item.media_height > 0) {
@@ -157,7 +165,7 @@ const imageAspectStyle = computed(() => {
         placeholder="+ add tag"
         class="h-8 w-28 rounded-full bg-transparent px-2.5 text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] hover:bg-[var(--bg-subtle)]"
         :class="mobile ? 'text-[14px]' : 'text-[13px]'"
-        @keydown.enter.prevent="emit('addTag')"
+        @keydown.enter="onTagKeydown"
         @keydown.,.prevent="emit('addTag')"
         @blur="emit('addTag')"
       />
@@ -171,9 +179,9 @@ const imageAspectStyle = computed(() => {
     {{ item.ai_summary }}
   </div>
 
-  <div v-if="item.url" class="truncate font-mono text-[12px] text-[var(--fg-muted)]">
+  <div v-if="safeItemUrl" class="truncate font-mono text-[12px] text-[var(--fg-muted)]">
     <a
-      :href="item.url"
+      :href="safeItemUrl"
       target="_blank"
       rel="noopener noreferrer"
       :class="mobile ? 'underline' : 'hover:text-[var(--fg-primary)] hover:underline'"

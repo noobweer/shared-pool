@@ -45,9 +45,13 @@ api.use({
 
 export function resolveMediaUrl(path?: string | null): string {
   if (!path) return ''
-  if (/^(https?:|blob:)/i.test(path)) return path
-  if (!API_BASE_URL) return path
-  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
+  const trimmed = path.trim()
+  if (!trimmed) return ''
+  if (/^(https?:|blob:)/i.test(trimmed)) return trimmed
+  // Block scheme-relative (//evil.com) and non-HTTP schemes (data:, javascript:, etc.).
+  if (trimmed.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return ''
+  if (!API_BASE_URL) return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return `${API_BASE_URL}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`
 }
 
 export function safeHttpUrl(raw?: string | null): string {
@@ -80,10 +84,10 @@ export async function uploadImageItem(payload: {
   const { data, error, response } = await api.POST('/api/v1/items/upload', {
     body: {
       file: payload.file as unknown as string,
-      space_id: payload.spaceId ?? '',
-      title: payload.title ?? '',
-      user_note: payload.userNote ?? '',
-      tags: payload.tags?.length ? payload.tags.join(',') : '',
+      space_id: payload.spaceId,
+      title: payload.title,
+      user_note: payload.userNote,
+      tags: payload.tags?.length ? payload.tags.join(',') : undefined,
     },
     bodySerializer: () => form,
   })

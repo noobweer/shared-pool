@@ -125,8 +125,9 @@ export function findContainingSection(
 }
 
 export function itemMatchesSearch(it: Item, term: string): boolean {
-  if (!term) return true
+  const q = term.trim().toLowerCase()
+  if (!q) return true
   const hay =
     `${it.title} ${it.user_note} ${it.user_note_en} ${it.domain} ${(it.tags ?? []).join(' ')}`.toLowerCase()
-  return hay.includes(term)
+  return hay.includes(q)
 }

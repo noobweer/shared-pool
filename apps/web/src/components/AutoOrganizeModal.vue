@@ -143,13 +143,10 @@ async function applyPlan() {
               body: { items: prevItems, sections: prevSections },
             })
             if (undoErr || deleteErrors > 0) {
+              emit('applied')
               toast.error('Could not fully restore previous layout')
               return
             }
-            queryClient.invalidateQueries({ queryKey: ['items'] })
-            queryClient.invalidateQueries({ queryKey: ['canvas-items'] })
-            queryClient.invalidateQueries({ queryKey: ['sections'] })
-            queryClient.invalidateQueries({ queryKey: ['spaces'] })
             emit('applied')
             toast.success('Layout restored')
           } catch {
@@ -245,7 +242,7 @@ async function applyPlan() {
             <button
               type="button"
               class="pressable mt-4 h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
-              @click="onlyUnplaced = false"
+              @click="setOnlyUnplaced(false)"
             >
               Re-organize entire canvas
             </button>
@@ -289,7 +286,8 @@ async function applyPlan() {
         >
           <button
             type="button"
-            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)]"
+            :disabled="applying"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
             @click="emit('update:open', false)"
           >
             Cancel

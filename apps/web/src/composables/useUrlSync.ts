@@ -83,14 +83,20 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
     }
   }
 
+  let initialUrlApplied = false
+
   watch(
-    () => [enabled.value, spaces.value.length],
+    () => [enabled.value, spaces.value.length] as const,
     ([isEnabled, count]) => {
-      if (isEnabled && (count as number) > 0) {
+      if (!isEnabled) {
+        initialUrlApplied = false
+        return
+      }
+      if (!initialUrlApplied && count > 0) {
+        initialUrlApplied = true
         applyFromUrl()
       }
     },
-    { once: false },
   )
 
   watch(

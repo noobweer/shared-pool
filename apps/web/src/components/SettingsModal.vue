@@ -149,6 +149,10 @@ async function createToken() {
       toast.error((error as { detail?: string } | null)?.detail || 'Failed to create token')
       return
     }
+    if (!props.open) {
+      tokens.value.unshift(data.token)
+      return
+    }
     revealedToken.value = data.raw_token
     newTokenName.value = ''
     tokens.value.unshift(data.token)
@@ -248,11 +252,17 @@ async function deleteInvite(code: string) {
   }
 }
 
+const loggingOut = ref(false)
+
 async function handleLogout() {
+  if (loggingOut.value) return
+  loggingOut.value = true
   try {
     await api.POST('/api/v1/auth/logout')
   } catch {
     // clear local state even if offline
+  } finally {
+    loggingOut.value = false
   }
   emit('update:open', false)
   emit('logout')

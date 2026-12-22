@@ -1,37 +1,44 @@
-import { useClipboard } from '@vueuse/core'
-import { effectScope, ref } from 'vue'
+import { ref } from 'vue'
 import { toast } from 'vue-sonner'
 
 const activeCopiedRef = ref<string | null>(null)
 let resetTimer: ReturnType<typeof setTimeout> | null = null
-let clipboardCopy: ((text: string) => Promise<void>) | null = null
-let copiedRef = ref(false)
-const clipScope = effectScope(true)
 
-function ensureClipboard() {
-  if (clipboardCopy) return { copy: clipboardCopy, copied: copiedRef }
-  clipScope.run(() => {
-    const clip = useClipboard({ legacy: true })
-    clipboardCopy = clip.copy
-    copiedRef = clip.copied
-  })
-  return { copy: clipboardCopy!, copied: copiedRef }
+async function writeToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // Fall through to execCommand fallback checking its actual boolean return value.
+    }
+  }
+  if (typeof document === 'undefined') return false
+  try {
+    const el = document.createElement('textarea')
+    el.value = text
+    el.setAttribute('readonly', '')
+    el.style.position = 'fixed'
+    el.style.opacity = '0'
+    el.style.pointerEvents = 'none'
+    document.body.appendChild(el)
+    el.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(el)
+    return ok
+  } catch {
+    return false
+  }
 }
 
 export async function copyTextWithToast(text: string, label: string): Promise<boolean> {
-  const { copy, copied } = ensureClipboard()
-  try {
-    await copy(text)
-    if (!copied.value) {
-      toast.error('Clipboard unavailable — please copy manually')
-      return false
-    }
-    toast.success(label, { duration: 1800 })
-    return true
-  } catch {
+  const ok = await writeToClipboard(text)
+  if (!ok) {
     toast.error('Clipboard unavailable — please copy manually')
     return false
   }
+  toast.success(label, { duration: 1800 })
+  return true
 }
 
 export function useCopyTag() {

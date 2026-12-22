@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { Item, Space } from '@shared-pool/api-client'
-import { useDebounceFn } from '@vueuse/core'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { type ComponentPublicInstance, computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
@@ -55,7 +54,17 @@ const activeOptionId = computed(() => {
   return active ? `cmd-item-${active.id}` : undefined
 })
 
-const runSearch = useDebounceFn(async (q: string) => {
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelScheduledSearch() {
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  searchAbort?.abort()
+}
+
+async function executeSearch(q: string) {
   searchAbort?.abort()
   const controller = new AbortController()
   searchAbort = controller
@@ -68,6 +77,7 @@ const runSearch = useDebounceFn(async (q: string) => {
     })
     if (controller.signal.aborted) return
     if (error) {
+      results.value = []
       searchError.value = true
       hasFetched.value = true
       return
@@ -77,6 +87,7 @@ const runSearch = useDebounceFn(async (q: string) => {
     hasFetched.value = true
   } catch {
     if (!controller.signal.aborted) {
+      results.value = []
       searchError.value = true
       hasFetched.value = true
     }
@@ -85,10 +96,18 @@ const runSearch = useDebounceFn(async (q: string) => {
       loading.value = false
     }
   }
-}, 140)
+}
+
+function runSearch(q: string) {
+  if (searchTimer !== null) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    if (props.open) void executeSearch(q)
+  }, 140)
+}
 
 onBeforeUnmount(() => {
-  searchAbort?.abort()
+  cancelScheduledSearch()
 })
 
 watch(
@@ -101,9 +120,9 @@ watch(
       hasFetched.value = false
       loading.value = true
       activeIndex.value = 0
-      runSearch('')
+      void executeSearch('')
     } else {
-      searchAbort?.abort()
+      cancelScheduledSearch()
       rowElMap.clear()
     }
   },
@@ -174,7 +193,7 @@ function onInputKeydown(e: KeyboardEvent) {
             role="combobox"
             aria-autocomplete="list"
             :aria-expanded="results.length > 0"
-            aria-controls="command-palette-listbox"
+            :aria-controls="results.length > 0 ? 'command-palette-listbox' : undefined"
             :aria-activedescendant="activeOptionId"
             autofocus
             placeholder="Search saved references, tags, notes, or spaces…"

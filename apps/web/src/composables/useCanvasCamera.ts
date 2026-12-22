@@ -84,6 +84,7 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
     opts.spaceId,
     (sid) => {
       flushPendingCamera()
+      resetInteractions()
       const saved = loadSavedCamera(sid)
       camX.value = saved.x
       camY.value = saved.y
@@ -155,7 +156,10 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
   function resetInteractions() {
     spaceHeld.value = false
     isPanning.value = false
-    activePanPointerId = null
+    if (activePanPointerId !== null) {
+      safeReleasePointerCapture(opts.viewportRef.value, activePanPointerId)
+      activePanPointerId = null
+    }
     touchPoints.clear()
     pinchPrevDist = 0
   }
@@ -165,10 +169,17 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
       touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (touchPoints.size === 2) {
         opts.onCancelActiveDrag()
+        if (activePanPointerId !== null) {
+          safeReleasePointerCapture(opts.viewportRef.value, activePanPointerId)
+          activePanPointerId = null
+        }
         isPanning.value = false
-        activePanPointerId = null
         const pts = Array.from(touchPoints.values())
         pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+        return
+      }
+      if (touchPoints.size > 2) {
+        pinchPrevDist = 0
         return
       }
     }
@@ -211,6 +222,11 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
   function onViewportPointerEnd(e: PointerEvent) {
     if (e.pointerType === 'touch') {
       touchPoints.delete(e.pointerId)
+      if (touchPoints.size === 2) {
+        const pts = Array.from(touchPoints.values())
+        pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+        return
+      }
       if (touchPoints.size < 2) {
         pinchPrevDist = 0
       }
@@ -222,6 +238,7 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
         panStartY = remPt.y
         panOrigX = camX.value
         panOrigY = camY.value
+        safeSetPointerCapture(opts.viewportRef.value, remId)
         return
       }
     }
