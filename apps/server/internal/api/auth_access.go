@@ -56,7 +56,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		}
 		rows, err := s.AuthSvc.ListAPITokens(ctx, u.ID)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("list tokens", err)
+			return nil, internalErr("list tokens", err)
 		}
 		out := &ListTokensOutput{}
 		out.Body.Tokens = make([]APITokenDTO, 0, len(rows))
@@ -90,7 +90,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 			if errors.Is(err, auth.ErrInvalidInput) {
 				return nil, huma.Error400BadRequest(err.Error())
 			}
-			return nil, huma.Error500InternalServerError("create token", err)
+			return nil, internalErr("create token", err)
 		}
 		out := &CreateTokenOutput{}
 		out.Body.RawToken = res.RawToken
@@ -119,7 +119,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 			if errors.Is(err, auth.ErrNotFound) {
 				return nil, huma.Error404NotFound("api token not found")
 			}
-			return nil, huma.Error500InternalServerError("delete api token", err)
+			return nil, internalErr("delete api token", err)
 		}
 		return &struct{}{}, nil
 	})
@@ -135,7 +135,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 			return nil, huma.Error401Unauthorized("session authentication required")
 		}
 		if err := s.AuthSvc.UnlinkTelegram(ctx, u.ID); err != nil {
-			return nil, huma.Error500InternalServerError("unlink telegram", err)
+			return nil, internalErr("unlink telegram", err)
 		}
 		return &struct{}{}, nil
 	})
@@ -155,7 +155,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 			if errors.Is(err, auth.ErrForbidden) {
 				return nil, huma.Error403Forbidden("only owner can manage invites")
 			}
-			return nil, huma.Error500InternalServerError("list invites", err)
+			return nil, internalErr("list invites", err)
 		}
 		out := &ListInvitesOutput{}
 		out.Body.Invites = make([]InviteDTO, 0, len(rows))
@@ -191,7 +191,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 			case errors.Is(err, auth.ErrInvalidInput):
 				return nil, huma.Error400BadRequest(err.Error())
 			default:
-				return nil, huma.Error500InternalServerError("create invite", err)
+				return nil, internalErr("create invite", err)
 			}
 		}
 		out := &CreateInviteOutput{}
@@ -222,7 +222,7 @@ func (s *Server) registerAccessManagement(api huma.API) {
 			if errors.Is(err, auth.ErrNotFound) {
 				return nil, huma.Error404NotFound("invite not found")
 			}
-			return nil, huma.Error500InternalServerError("delete invite", err)
+			return nil, internalErr("delete invite", err)
 		}
 		return &struct{}{}, nil
 	})

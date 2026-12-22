@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,6 +15,8 @@ import (
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
+
+var gooseMu sync.Mutex
 
 func ConnectAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
@@ -31,7 +34,9 @@ func ConnectAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, 
 		return nil, fmt.Errorf("connect database: %w", err)
 	}
 
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer pingCancel()
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
@@ -39,7 +44,9 @@ func ConnectAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, 
 	sqlDB := stdlib.OpenDBFromPool(pool)
 	defer sqlDB.Close()
 
-	if err := runMigrations(sqlDB); err != nil {
+	migCtx, migCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer migCancel()
+	if err := runMigrations(migCtx, sqlDB); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -47,12 +54,14 @@ func ConnectAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, 
 	return pool, nil
 }
 
-func runMigrations(sqlDB *sql.DB) error {
+func runMigrations(ctx context.Context, sqlDB *sql.DB) error {
+	gooseMu.Lock()
+	defer gooseMu.Unlock()
 	goose.SetBaseFS(migrationsFS)
 	if err := goose.SetDialect("postgres"); err != nil {
 		return fmt.Errorf("set goose dialect: %w", err)
 	}
-	if err := goose.Up(sqlDB, "migrations"); err != nil {
+	if err := goose.UpContext(ctx, sqlDB, "migrations"); err != nil {
 		return fmt.Errorf("run migrations: %w", err)
 	}
 	return nil

@@ -2,6 +2,7 @@ package poolmcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -42,7 +43,10 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		}
 		rec, err := deps.PoolSvc.GetItemByRef(ctx, u.ID, in.Ref)
 		if err != nil {
-			return nil, nil, fmt.Errorf("item %q not found", in.Ref)
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, nil, fmt.Errorf("item %q not found", in.Ref)
+			}
+			return nil, nil, err
 		}
 
 		content := []mcp.Content{&mcp.TextContent{Text: formatItemSummary(rec.Item, rec.SpaceName)}}
@@ -67,11 +71,14 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		if spName := strings.TrimSpace(in.Space); spName != "" {
 			sp, err := deps.PoolSvc.ResolveSpaceByRef(ctx, u.ID, spName)
 			if err != nil {
-				return jsonTextResult(map[string]any{
-					"count":   0,
-					"results": []any{},
-					"note":    fmt.Sprintf("space %q not found", spName),
-				}), nil, nil
+				if errors.Is(err, pool.ErrNotFound) {
+					return jsonTextResult(map[string]any{
+						"count":   0,
+						"results": []any{},
+						"note":    fmt.Sprintf("space %q not found", spName),
+					}), nil, nil
+				}
+				return nil, nil, err
 			}
 			spacePtr = &sp.ID
 		}
@@ -92,16 +99,16 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		results := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
 			results = append(results, map[string]any{
-				"ref_tag":      "pool:" + r.ShortID,
-				"title":        r.Title,
+				"ref_tag":      "pool:" + r.Item.ShortID,
+				"title":        r.Item.Title,
 				"space":        r.SpaceName,
-				"kind":         r.Kind,
-				"domain":       r.Domain,
-				"url":          r.Url,
-				"tags":         r.Tags,
-				"user_note":    r.UserNote,
-				"user_note_en": r.UserNoteEn,
-				"has_image":    r.ThumbPath != "" || r.MediaPath != "",
+				"kind":         r.Item.Kind,
+				"domain":       r.Item.Domain,
+				"url":          r.Item.Url,
+				"tags":         r.Item.Tags,
+				"user_note":    r.Item.UserNote,
+				"user_note_en": r.Item.UserNoteEn,
+				"has_image":    r.Item.ThumbPath != "" || r.Item.MediaPath != "",
 			})
 		}
 		return jsonTextResult(map[string]any{"count": len(results), "results": results}), nil, nil

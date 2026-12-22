@@ -14,10 +14,52 @@ import (
 )
 
 var (
-	ytIDRegex    = regexp.MustCompile(`(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})`)
+	ytIDValid    = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 	pinSizeRegex = regexp.MustCompile(`/(236x|474x|564x|736x)/`)
-	xStatusRegex = regexp.MustCompile(`(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com)/([^/]+)/status/(\d+)`)
 )
+
+func parseYouTubeVideoID(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	if host == "youtu.be" {
+		id := strings.Trim(u.Path, "/")
+		if ytIDValid.MatchString(id) {
+			return id
+		}
+		return ""
+	}
+	if v := u.Query().Get("v"); ytIDValid.MatchString(v) {
+		return v
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) >= 2 && (parts[0] == "shorts" || parts[0] == "embed" || parts[0] == "live") && ytIDValid.MatchString(parts[1]) {
+		return parts[1]
+	}
+	return ""
+}
+
+func parseXStatus(rawURL string) (handle, statusID string, ok bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 3 || parts[1] != "status" {
+		return "", "", false
+	}
+	for _, r := range parts[2] {
+		if r < '0' || r > '9' {
+			return "", "", false
+		}
+	}
+	if parts[0] == "" || parts[2] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[2], true
+}
 
 // extractYouTube captures ONLY title + thumbnail + link per product spec.
 func (e *Extractor) extractYouTube(ctx context.Context, res *Result) error {
@@ -36,13 +78,13 @@ func (e *Extractor) extractYouTube(ctx context.Context, res *Result) error {
 	} else if errors.Is(err, ErrBlockedHost) {
 		return err
 	}
-	if m := ytIDRegex.FindStringSubmatch(res.URL); len(m) == 2 {
-		vid := m[1]
-		maxRes := fmt.Sprintf("https://i.ytimg.com/vi/%s/maxresdefault.jpg", vid)
+	if vid := parseYouTubeVideoID(res.URL); vid != "" {
+		esc := url.PathEscape(vid)
+		maxRes := fmt.Sprintf("https://i.ytimg.com/vi/%s/maxresdefault.jpg", esc)
 		if e.headOK(ctx, maxRes) {
 			res.ImageURL = maxRes
 		} else if res.ImageURL == "" {
-			res.ImageURL = fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", vid)
+			res.ImageURL = fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", esc)
 		}
 	}
 	return nil
@@ -56,9 +98,13 @@ func (e *Extractor) extractPinterest(ctx context.Context, res *Result) error {
 		if pu, err := url.Parse(res.ImageURL); err == nil {
 			h := strings.ToLower(pu.Hostname())
 			if h == "pinimg.com" || strings.HasSuffix(h, ".pinimg.com") {
-				orig := pinSizeRegex.ReplaceAllString(res.ImageURL, "/originals/")
-				if orig != res.ImageURL && e.headOK(ctx, orig) {
-					res.ImageURL = orig
+				newPath := pinSizeRegex.ReplaceAllString(pu.Path, "/originals/")
+				if newPath != pu.Path {
+					pu.Path = newPath
+					orig := pu.String()
+					if e.headOK(ctx, orig) {
+						res.ImageURL = orig
+					}
 				}
 			}
 		}
@@ -67,8 +113,8 @@ func (e *Extractor) extractPinterest(ctx context.Context, res *Result) error {
 }
 
 func (e *Extractor) extractX(ctx context.Context, res *Result) error {
-	if m := xStatusRegex.FindStringSubmatch(res.URL); len(m) == 3 {
-		apiURL := fmt.Sprintf("https://api.fxtwitter.com/%s/status/%s", m[1], m[2])
+	if handle, statusID, ok := parseXStatus(res.URL); ok {
+		apiURL := fmt.Sprintf("https://api.fxtwitter.com/%s/status/%s", url.PathEscape(handle), url.PathEscape(statusID))
 		var payload struct {
 			Tweet struct {
 				Text   string `json:"text"`
@@ -113,12 +159,19 @@ func (e *Extractor) extractReddit(ctx context.Context, res *Result) error {
 	var data struct {
 		Title string `json:"title"`
 	}
+	hasOEmbedTitle := false
 	if err := e.fetchJSON(ctx, oembedURL, &data); err == nil && data.Title != "" {
 		res.Title = data.Title
+		hasOEmbedTitle = true
 	} else if errors.Is(err, ErrBlockedHost) {
 		return err
 	}
-	return e.extractWeb(ctx, res)
+	savedTitle := res.Title
+	err := e.extractWeb(ctx, res)
+	if hasOEmbedTitle && savedTitle != "" {
+		res.Title = savedTitle
+	}
+	return err
 }
 
 func (e *Extractor) extractWeb(ctx context.Context, res *Result) error {
@@ -141,10 +194,13 @@ func (e *Extractor) extractWeb(ctx context.Context, res *Result) error {
 	}
 
 	finalURL := resp.Request.URL
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	if strings.HasPrefix(ct, "image/") {
 		res.Kind = "image"
 		res.ImageURL = finalURL.String()
+		return nil
+	}
+	if ct != "" && ct != "text/html" && ct != "application/xhtml+xml" {
 		return nil
 	}
 
@@ -189,9 +245,12 @@ type htmlMeta struct {
 
 func parseHTMLMetadata(doc *html.Node) htmlMeta {
 	var m htmlMeta
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
+	var walk func(*html.Node) bool
+	walk = func(n *html.Node) bool {
 		if n.Type == html.ElementNode {
+			if n.Data == "body" {
+				return false
+			}
 			switch n.Data {
 			case "title":
 				if m.pageTitle == "" && n.FirstChild != nil {
@@ -238,8 +297,11 @@ func parseHTMLMetadata(doc *html.Node) htmlMeta {
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
+			if !walk(c) && n.Data == "head" {
+				return false
+			}
 		}
+		return true
 	}
 	walk(doc)
 	return m

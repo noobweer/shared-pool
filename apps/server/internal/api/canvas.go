@@ -32,7 +32,7 @@ type CreateSectionInput struct {
 type UpdateSectionInput struct {
 	ID   uuid.UUID `path:"id"`
 	Body struct {
-		Title  *string  `json:"title,omitempty"`
+		Title  *string  `json:"title,omitempty" minLength:"1" maxLength:"100"`
 		X      *float64 `json:"x,omitempty"`
 		Y      *float64 `json:"y,omitempty"`
 		Width  *float64 `json:"width,omitempty"`
@@ -97,7 +97,7 @@ func (s *Server) registerCanvas(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("space not found")
 			}
-			return nil, huma.Error500InternalServerError("list sections", err)
+			return nil, internalErr("list sections", err)
 		}
 		out := &ListSectionsOutput{}
 		out.Body.Sections = make([]SectionDTO, 0, len(rows))
@@ -131,7 +131,7 @@ func (s *Server) registerCanvas(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("space not found or read-only")
 			}
-			return nil, huma.Error500InternalServerError("create section", err)
+			return nil, internalErr("create section", err)
 		}
 		out := &SectionOutput{}
 		out.Body.Section = toSectionDTO(row)
@@ -163,7 +163,7 @@ func (s *Server) registerCanvas(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("section not found")
 			}
-			return nil, huma.Error500InternalServerError("update section", err)
+			return nil, internalErr("update section", err)
 		}
 		out := &SectionOutput{}
 		out.Body.Section = toSectionDTO(row)
@@ -186,7 +186,7 @@ func (s *Server) registerCanvas(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("section not found")
 			}
-			return nil, huma.Error500InternalServerError("delete section", err)
+			return nil, internalErr("delete section", err)
 		}
 		return &struct{}{}, nil
 	})
@@ -227,7 +227,7 @@ func (s *Server) registerCanvas(api huma.API) {
 			if errors.Is(err, pool.ErrInvalidInput) {
 				return nil, huma.Error400BadRequest(err.Error())
 			}
-			return nil, huma.Error500InternalServerError("batch canvas update", err)
+			return nil, internalErr("batch canvas update", err)
 		}
 		out := &BatchCanvasOutput{}
 		out.Body.UpdatedItems = res.UpdatedItems

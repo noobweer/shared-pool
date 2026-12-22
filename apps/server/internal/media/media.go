@@ -26,6 +26,8 @@ const (
 	MaxRawBytes  = 25 << 20 // 25MB
 	MaxInputDim  = 12000
 	MaxInputPix  = 36_000_000 // 36MP decompression bomb guard
+	fullJPEGQual = 86
+	thumbJPEGQual = 82
 )
 
 // Bound concurrent full-resolution image decodes to prevent OOM under burst uploads.
@@ -45,6 +47,21 @@ type StoredMedia struct {
 
 type Store struct {
 	RootDir string
+}
+
+// ImageMIMEType returns the MIME type inferred from a stored media filename extension.
+func ImageMIMEType(rel string) string {
+	lower := strings.ToLower(rel)
+	switch {
+	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(lower, ".png"):
+		return "image/png"
+	case strings.HasSuffix(lower, ".gif"):
+		return "image/gif"
+	default:
+		return "image/webp"
+	}
 }
 
 func NewStore(rootDir string) (*Store, error) {
@@ -75,7 +92,9 @@ func (s *Store) SafeAbsPath(rel string) (string, error) {
 	return abs, nil
 }
 
-// SaveImage validates pixel bounds (preventing decompression bombs) and stores full + thumbnail WebP.
+// SaveImage validates pixel bounds (preventing decompression bombs), corrects EXIF orientation,
+// and atomically stores full + thumbnail files using lossless WebP for flat/alpha images or JPEG
+// for photographic sources and cases where lossless WebP is larger.
 func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, MaxRawBytes+1))
 	if err != nil {
@@ -85,7 +104,7 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 		return nil, ErrImageTooLarge
 	}
 
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("decode image header: %w", err)
 	}
@@ -96,9 +115,17 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 	decodeSem <- struct{}{}
 	defer func() { <-decodeSem }()
 
-	img, _, err := image.Decode(bytes.NewReader(raw))
+	img, decodedFormat, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
+	}
+	if format == "" {
+		format = decodedFormat
+	}
+	if strings.EqualFold(format, "jpeg") {
+		if orient := parseJPEGOrientation(raw); orient > 1 {
+			img = applyOrientation(img, orient)
+		}
 	}
 
 	now := time.Now().UTC()
@@ -110,30 +137,16 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 
 	fullImg := resizeToMax(img, MaxFullDim)
 	thumbImg := resizeToMax(img, MaxThumbDim)
+	preferWebP := strings.EqualFold(format, "png") || strings.EqualFold(format, "gif") || hasTransparency(img)
 
-	fullName := shortID + "_full.webp"
-	fullPath := filepath.Join(absDir, fullName)
-	if err := encodeWebP(fullPath, fullImg); err != nil {
-		_ = os.Remove(fullPath)
-		fullName = shortID + "_full.jpg"
-		fullPath = filepath.Join(absDir, fullName)
-		if jErr := encodeJPEG(fullPath, fullImg, 88); jErr != nil {
-			_ = os.Remove(fullPath)
-			return nil, fmt.Errorf("encode full image: %w", jErr)
-		}
+	fullName, fullPath, err := saveBestFormat(absDir, shortID, "full", fullImg, preferWebP, fullJPEGQual)
+	if err != nil {
+		return nil, fmt.Errorf("encode full image: %w", err)
 	}
-
-	thumbName := shortID + "_thumb.webp"
-	thumbPath := filepath.Join(absDir, thumbName)
-	if err := encodeWebP(thumbPath, thumbImg); err != nil {
-		_ = os.Remove(thumbPath)
-		thumbName = shortID + "_thumb.jpg"
-		thumbPath = filepath.Join(absDir, thumbName)
-		if jErr := encodeJPEG(thumbPath, thumbImg, 82); jErr != nil {
-			_ = os.Remove(thumbPath)
-			_ = os.Remove(fullPath) // Avoid leaving orphan full image
-			return nil, fmt.Errorf("encode thumb image: %w", jErr)
-		}
+	thumbName, _, err := saveBestFormat(absDir, shortID, "thumb", thumbImg, preferWebP, thumbJPEGQual)
+	if err != nil {
+		_ = os.Remove(fullPath)
+		return nil, fmt.Errorf("encode thumb image: %w", err)
 	}
 
 	b := fullImg.Bounds()
@@ -172,28 +185,77 @@ func resizeToMax(src image.Image, maxDim int) image.Image {
 	return dst
 }
 
-func encodeWebP(path string, img image.Image) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
+func hasTransparency(img image.Image) bool {
+	if op, ok := img.(interface{ Opaque() bool }); ok {
+		return !op.Opaque()
 	}
-	err = nativewebp.Encode(f, img, &nativewebp.Options{UseExtendedFormat: false})
-	cErr := f.Close()
-	if err != nil {
-		return err
-	}
-	return cErr
+	return false
 }
 
-func encodeJPEG(path string, img image.Image, quality int) error {
-	f, err := os.Create(path)
+func saveBestFormat(absDir, shortID, suffix string, img image.Image, preferWebP bool, jpegQuality int) (string, string, error) {
+	alpha := hasTransparency(img)
+	var data []byte
+	ext := ".jpg"
+
+	if preferWebP || alpha {
+		var webpBuf bytes.Buffer
+		wErr := nativewebp.Encode(&webpBuf, img, &nativewebp.Options{UseExtendedFormat: false})
+		if wErr == nil {
+			if alpha {
+				data = webpBuf.Bytes()
+				ext = ".webp"
+			} else {
+				var jpegBuf bytes.Buffer
+				if jErr := jpeg.Encode(&jpegBuf, img, &jpeg.Options{Quality: jpegQuality}); jErr == nil && jpegBuf.Len() < webpBuf.Len() {
+					data = jpegBuf.Bytes()
+					ext = ".jpg"
+				} else {
+					data = webpBuf.Bytes()
+					ext = ".webp"
+				}
+			}
+		}
+	}
+
+	if len(data) == 0 {
+		var jpegBuf bytes.Buffer
+		if err := jpeg.Encode(&jpegBuf, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+			return "", "", err
+		}
+		data = jpegBuf.Bytes()
+		ext = ".jpg"
+	}
+
+	name := shortID + "_" + suffix + ext
+	finalPath := filepath.Join(absDir, name)
+	if err := writeFileAtomic(absDir, finalPath, data); err != nil {
+		return "", "", err
+	}
+	return name, finalPath, nil
+}
+
+func writeFileAtomic(dir, finalPath string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, ".sp-media-*")
 	if err != nil {
 		return err
 	}
-	err = jpeg.Encode(f, img, &jpeg.Options{Quality: quality})
-	cErr := f.Close()
-	if err != nil {
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	return cErr
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }

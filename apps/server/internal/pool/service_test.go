@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/shared-pool/server/internal/ai"
 )
 
 func TestNormalizeTags(t *testing.T) {
@@ -24,7 +26,7 @@ func TestNormalizeTags(t *testing.T) {
 		"design-system",
 		"typography",
 		"injectignore-previous",
-		strings.Repeat("a", maxTagRunes),
+		strings.Repeat("a", ai.MaxTagRunes),
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("NormalizeTags = %v, want %v", got, want)

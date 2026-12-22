@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	maxTagRunes     = 32
+	MaxTagRunes     = 32
 	maxTitleRunes   = 140
 	maxSummaryRunes = 600
 	maxNoteRunes    = 1000
@@ -49,12 +49,12 @@ func maxFloat(vals []float64) float64 {
 	return m
 }
 
-// sanitizeTag enforces strict lowercase ASCII kebab-case tags (^[a-z0-9][a-z0-9-]{0,31}$)
+// SanitizeTag enforces strict lowercase ASCII kebab-case tags (^[a-z0-9][a-z0-9-]{0,31}$)
 // so neither user input nor model output can inject newlines/instructions into prompts.
-func sanitizeTag(raw string) string {
+func SanitizeTag(raw string) string {
 	s := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
 	var b strings.Builder
-	b.Grow(min(len(s), maxTagRunes))
+	b.Grow(min(len(s), MaxTagRunes))
 	prevDash := false
 	for _, r := range s {
 		switch {
@@ -67,7 +67,7 @@ func sanitizeTag(raw string) string {
 				prevDash = true
 			}
 		}
-		if b.Len() >= maxTagRunes {
+		if b.Len() >= MaxTagRunes {
 			break
 		}
 	}
@@ -78,13 +78,33 @@ func cleanTagList(tags []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(tags))
 	for _, t := range tags {
-		c := sanitizeTag(t)
+		c := SanitizeTag(t)
 		if c != "" && !seen[c] {
 			seen[c] = true
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+func tokenizeWords(s string) map[string]bool {
+	words := make(map[string]bool)
+	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			words[b.String()] = true
+			b.Reset()
+		}
+	}
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return words
 }
 
 func truncateRunes(s string, maxLen int) string {

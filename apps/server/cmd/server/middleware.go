@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shared-pool/server/internal/api"
 	"github.com/shared-pool/server/internal/auth"
 	dbqueries "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/media"
@@ -149,6 +150,9 @@ func withHTTPDeadlines(next http.Handler) http.Handler {
 			}
 			_ = rc.SetReadDeadline(time.Now().Add(deadline))
 			_ = rc.SetWriteDeadline(time.Now().Add(deadline))
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/items/upload" {
+				r.Body = http.MaxBytesReader(w, r.Body, api.MaxUploadBodyBytes)
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

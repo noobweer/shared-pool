@@ -65,3 +65,32 @@ func TestCanonicalizeAndDetectKind(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalizePreservesTSAndDetectsEdgeKinds(t *testing.T) {
+	_, canon, _, err := CanonicalizeURL("https://example.com/search?s=golang&t=123&utm_source=x#section")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if canon != "https://example.com/search?s=golang&t=123" {
+		t.Fatalf("expected s and t preserved and fragment stripped, got %q", canon)
+	}
+
+	if got := DetectKind("pinterest.evil.com", "https://pinterest.evil.com/pin/1"); got != "web" {
+		t.Fatalf("expected pinterest.evil.com -> web, got %q", got)
+	}
+	if got := DetectKind("ru.pinterest.com", "https://ru.pinterest.com/pin/1"); got != "pinterest" {
+		t.Fatalf("expected ru.pinterest.com -> pinterest, got %q", got)
+	}
+	if got := DetectKind("pinterest.co.uk", "https://pinterest.co.uk/pin/1"); got != "pinterest" {
+		t.Fatalf("expected pinterest.co.uk -> pinterest, got %q", got)
+	}
+	if got := DetectKind("cdn.example.com", "https://cdn.example.com/pic.png#v1"); got != "image" {
+		t.Fatalf("expected image with fragment -> image, got %q", got)
+	}
+	if vid := parseYouTubeVideoID("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1"); vid != "dQw4w9WgXcQ" {
+		t.Fatalf("parseYouTubeVideoID = %q", vid)
+	}
+	if h, id, ok := parseXStatus("https://x.com/example_user/status/1234567890?s=20"); !ok || h != "example_user" || id != "1234567890" {
+		t.Fatalf("parseXStatus = (%q, %q, %v)", h, id, ok)
+	}
+}

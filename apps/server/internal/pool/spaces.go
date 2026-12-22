@@ -2,11 +2,12 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
@@ -45,15 +46,21 @@ func (s *Service) ListWritableSpaces(ctx context.Context, userID uuid.UUID) ([]d
 
 func (s *Service) ResolveWritableSpace(ctx context.Context, userID uuid.UUID, spaceID *uuid.UUID) (SpaceRef, error) {
 	if spaceID != nil && *spaceID != uuid.Nil {
-		sp, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: *spaceID, UserID: userID})
+		sp, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: *spaceID, UserID: userID})
 		if err != nil {
-			return SpaceRef{}, fmt.Errorf("%w: target space not found or read-only", ErrNotFound)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return SpaceRef{}, fmt.Errorf("%w: target space not found or read-only", ErrNotFound)
+			}
+			return SpaceRef{}, err
 		}
 		return SpaceRef{ID: sp.ID, Name: sp.Name, ShortID: sp.ShortID}, nil
 	}
 	inbox, err := s.Queries.GetInboxSpace(ctx, userID)
 	if err != nil {
-		return SpaceRef{}, fmt.Errorf("%w: inbox space not found", ErrNotFound)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SpaceRef{}, fmt.Errorf("%w: inbox space not found", ErrNotFound)
+		}
+		return SpaceRef{}, err
 	}
 	return SpaceRef{ID: inbox.ID, Name: inbox.Name, ShortID: inbox.ShortID}, nil
 }
@@ -61,13 +68,12 @@ func (s *Service) ResolveWritableSpace(ctx context.Context, userID uuid.UUID, sp
 func (s *Service) ResolveSpaceByRef(ctx context.Context, userID uuid.UUID, rawRef string) (db.Space, error) {
 	cleaned := strings.TrimSpace(rawRef)
 	if uid, err := uuid.Parse(cleaned); err == nil {
-		if r, err := s.Queries.GetSpaceForUser(ctx, db.GetSpaceForUserParams{ID: uid, UserID: userID}); err == nil {
-			return db.Space{
-				ID: r.ID, ShortID: r.ShortID, OwnerID: r.OwnerID, Name: r.Name,
-				Icon: r.Icon, IsInbox: r.IsInbox, Visibility: r.Visibility,
-				PublicSlug: r.PublicSlug, SortOrder: r.SortOrder,
-				CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-			}, nil
+		sp, err := s.Queries.GetSpaceReadable(ctx, db.GetSpaceReadableParams{ID: uid, UserID: userID})
+		if err == nil {
+			return sp, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return db.Space{}, err
 		}
 	}
 	r, err := s.Queries.GetSpaceByNameOrShortIDForUser(ctx, db.GetSpaceByNameOrShortIDForUserParams{
@@ -75,7 +81,10 @@ func (s *Service) ResolveSpaceByRef(ctx context.Context, userID uuid.UUID, rawRe
 		UserID: userID,
 	})
 	if err != nil {
-		return db.Space{}, ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Space{}, ErrNotFound
+		}
+		return db.Space{}, err
 	}
 	return r, nil
 }
@@ -86,10 +95,16 @@ func (s *Service) ResolveWritableSpaceByRef(ctx context.Context, userID uuid.UUI
 	}
 	sp, err := s.ResolveSpaceByRef(ctx, userID, rawSpace)
 	if err != nil {
-		return SpaceRef{}, fmt.Errorf("%w: space %q not found", ErrNotFound, rawSpace)
+		if errors.Is(err, ErrNotFound) {
+			return SpaceRef{}, fmt.Errorf("%w: space %q not found", ErrNotFound, rawSpace)
+		}
+		return SpaceRef{}, err
 	}
-	if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: sp.ID, UserID: userID}); err != nil {
-		return SpaceRef{}, fmt.Errorf("%w: no write access to space %q", ErrForbidden, sp.Name)
+	if _, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: sp.ID, UserID: userID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SpaceRef{}, fmt.Errorf("%w: no write access to space %q", ErrForbidden, sp.Name)
+		}
+		return SpaceRef{}, err
 	}
 	return SpaceRef{ID: sp.ID, Name: sp.Name, ShortID: sp.ShortID}, nil
 }
@@ -132,7 +147,7 @@ func (s *Service) CreateSpace(ctx context.Context, in CreateSpaceInput) (db.Spac
 	return row, nil
 }
 
-func (s *Service) UpdateSpace(ctx context.Context, in UpdateSpaceInput) (db.Space, error) {
+func (s *Service) UpdateSpace(ctx context.Context, in UpdateSpaceInput) (db.UpdateSpaceRow, error) {
 	row, err := s.Queries.UpdateSpace(ctx, db.UpdateSpaceParams{
 		ID:         in.SpaceID,
 		OwnerID:    in.UserID,
@@ -142,34 +157,57 @@ func (s *Service) UpdateSpace(ctx context.Context, in UpdateSpaceInput) (db.Spac
 		SortOrder:  in.SortOrder,
 	})
 	if err != nil {
-		return db.Space{}, ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.UpdateSpaceRow{}, ErrNotFound
+		}
+		return db.UpdateSpaceRow{}, err
 	}
 	s.publishSpaceEvent(ctx, row.ID, in.UserID, events.Event{Topic: events.TopicSpacesChanged, SpaceID: row.ID.String()})
 	return row, nil
 }
 
 func (s *Service) DeleteSpace(ctx context.Context, userID, spaceID uuid.UUID) error {
-	sp, err := s.Queries.GetSpaceForUser(ctx, db.GetSpaceForUserParams{ID: spaceID, UserID: userID})
-	if err != nil || sp.OwnerID != userID || sp.IsInbox {
-		return ErrNotFound
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	q := s.Queries.WithTx(tx)
+
+	sp, err := q.GetSpaceForUpdate(ctx, spaceID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if sp.OwnerID != userID {
+		return ErrForbidden
+	}
+	if sp.IsInbox {
+		return fmt.Errorf("%w: cannot delete inbox space", ErrInvalidInput)
 	}
 
-	audience, audErr := s.Queries.ListSpaceAudience(ctx, spaceID)
-	if audErr != nil {
-		slog.Warn("list space audience before delete failed", "space_id", spaceID, "err", audErr)
+	audience, err := q.ListSpaceAudience(ctx, spaceID)
+	if err != nil {
+		return fmt.Errorf("list space audience: %w", err)
 	}
-	mediaPaths, mediaErr := s.Queries.ListSpaceMediaPaths(ctx, spaceID)
-	if mediaErr != nil {
-		slog.Warn("list space media before delete failed", "space_id", spaceID, "err", mediaErr)
+	mediaPaths, err := q.ListSpaceMediaPaths(ctx, spaceID)
+	if err != nil {
+		return fmt.Errorf("list space media: %w", err)
 	}
 
-	deleted, err := s.Queries.DeleteSpace(ctx, db.DeleteSpaceParams{ID: spaceID, OwnerID: userID})
+	deleted, err := q.DeleteSpace(ctx, db.DeleteSpaceParams{ID: spaceID, OwnerID: userID})
 	if err != nil {
 		return err
 	}
 	if deleted == 0 {
 		return ErrNotFound
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
 	if s.Media != nil {
 		for _, p := range mediaPaths {
 			s.Media.Delete(p.MediaPath, p.ThumbPath)

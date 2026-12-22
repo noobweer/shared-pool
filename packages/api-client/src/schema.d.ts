@@ -276,6 +276,22 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/items/upload': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post: operations['upload-item-image']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/items/{id}': {
     parameters: {
       query?: never
@@ -624,7 +640,7 @@ export interface components {
       icon?: string
       name: string
       /** @enum {string} */
-      visibility?: 'private' | 'shared' | 'public_link'
+      visibility?: 'private' | 'shared'
     }
     CreateTokenInputBody: {
       /**
@@ -1014,7 +1030,16 @@ export interface components {
       /** Format: int32 */
       sort_order?: number
       /** @enum {string} */
-      visibility?: 'private' | 'shared' | 'public_link'
+      visibility?: 'private' | 'shared'
+    }
+    UploadItemOutputBody: {
+      /**
+       * Format: uri
+       * @description A URL to the JSON Schema for this object.
+       * @example https://example.com/schemas/UploadItemOutputBody.json
+       */
+      readonly $schema?: string
+      item: components['schemas']['ItemDTO']
     }
     UserDTO: {
       /** Format: date-time */
@@ -1671,6 +1696,46 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ItemOutputBody']
+        }
+      }
+      /** @description Error */
+      default: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ErrorModel']
+        }
+      }
+    }
+  }
+  'upload-item-image': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: {
+      content: {
+        'multipart/form-data': {
+          /** Format: binary */
+          file: string
+          space_id: string
+          tags: string
+          title: string
+          user_note: string
+        }
+      }
+    }
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['UploadItemOutputBody']
         }
       }
       /** @description Error */

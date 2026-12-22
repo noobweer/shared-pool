@@ -72,33 +72,20 @@ func (s *Service) ApplyInboxTriage(ctx context.Context, userID uuid.UUID, moves 
 	moved := 0
 	touchedSpaces := make(map[uuid.UUID]struct{})
 	for _, mv := range moves {
-		orig, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: mv.ItemID, UserID: userID})
+		movedRow, err := q.MoveItemToSpaceForUser(ctx, db.MoveItemToSpaceForUserParams{
+			ID:            mv.ItemID,
+			TargetSpaceID: mv.TargetSpaceID,
+			UserID:        userID,
+		})
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			return 0, fmt.Errorf("lookup item %s: %w", mv.ItemID, err)
-		}
-		if _, err := q.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: mv.TargetSpaceID, UserID: userID}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			return 0, fmt.Errorf("lookup target space %s: %w", mv.TargetSpaceID, err)
-		}
-		if _, err := q.MoveItemToSpaceAndSection(ctx, db.MoveItemToSpaceAndSectionParams{
-			ID:           mv.ItemID,
-			SpaceID:      mv.TargetSpaceID,
-			SectionID:    uuid.NullUUID{},
-			CanvasPlaced: false,
-		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
 			return 0, fmt.Errorf("move item %s: %w", mv.ItemID, err)
 		}
 		moved++
-		touchedSpaces[orig.SpaceID] = struct{}{}
-		touchedSpaces[mv.TargetSpaceID] = struct{}{}
+		touchedSpaces[movedRow.OldSpaceID] = struct{}{}
+		touchedSpaces[movedRow.NewSpaceID] = struct{}{}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -113,8 +100,11 @@ func (s *Service) PreviewAutoOrganize(ctx context.Context, userID, spaceID uuid.
 	if s.AI == nil {
 		return nil, ErrUnavailable
 	}
-	if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: spaceID, UserID: userID}); err != nil {
-		return nil, ErrNotFound
+	if _, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: spaceID, UserID: userID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
 	}
 	allItems, err := s.Queries.ListItemsBySpaceRaw(ctx, spaceID)
 	if err != nil {
@@ -131,11 +121,11 @@ func (s *Service) PreviewAutoOrganize(ctx context.Context, userID, spaceID uuid.
 	if err != nil {
 		return nil, err
 	}
-	return s.AI.BuildAutoOrganizePlan(ctx, filtered, sections)
+	return s.AI.BuildAutoOrganizePlan(ctx, filtered, sections, onlyUnplaced)
 }
 
 func (s *Service) ApplyAutoOrganize(ctx context.Context, userID, spaceID uuid.UUID, plan ai.AutoOrganizePlan) (*ApplyAutoOrganizeResult, error) {
-	if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: spaceID, UserID: userID}); err != nil {
+	if _, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: spaceID, UserID: userID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}

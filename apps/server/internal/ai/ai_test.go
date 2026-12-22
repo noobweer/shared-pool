@@ -120,3 +120,47 @@ func TestComputeCanvasLayoutPlacesNewSectionsBelowExisting(t *testing.T) {
 		}
 	}
 }
+
+func TestTriageHeuristicWordBoundariesAndEnrichedFields(t *testing.T) {
+	mobileID := uuid.New()
+	desktopID := uuid.New()
+	refsID := uuid.New()
+	targets := []db.ListWritableSpacesForUserRow{
+		{ID: mobileID, Name: "Mobile Design"},
+		{ID: desktopID, Name: "Desktop Design"},
+		{ID: refsID, Name: "References"},
+	}
+	items := []db.Item{
+		{ID: uuid.New(), Kind: "web", Title: "Happy Builder Guide"}, // must NOT match "app" or "ui"
+		{ID: uuid.New(), Kind: "web", Title: "Article", UserNoteEn: "Clean typography system"},
+	}
+	got := triageHeuristic(items, targets)
+	if got[0].TargetSpaceID != refsID {
+		t.Errorf("expected 'Happy Builder Guide' -> References, got %s", got[0].TargetSpaceName)
+	}
+	if got[1].TargetSpaceID != desktopID {
+		t.Errorf("expected item with UserNoteEn 'typography' -> Desktop Design, got %s", got[1].TargetSpaceName)
+	}
+}
+
+func TestComputeCanvasLayoutAppendsBelowExistingWhenUnplacedOnly(t *testing.T) {
+	existingSec := db.Section{
+		ID:     uuid.New(),
+		Title:  "Existing",
+		Color:  "neutral",
+		X:      60,
+		Y:      60,
+		Width:  640,
+		Height: 400,
+	}
+	groups := map[string][]db.Item{
+		"Existing": {{ID: uuid.New(), Title: "Unplaced Item"}},
+	}
+	plan := computeCanvasLayoutWithOptions("heuristic", groups, []db.Section{existingSec}, 1, true)
+	if len(plan.Placements) != 1 {
+		t.Fatalf("expected 1 placement, got %d", len(plan.Placements))
+	}
+	if plan.Placements[0].Y < existingSec.Y+existingSec.Height {
+		t.Errorf("expected appended placement Y >= %v, got %v", existingSec.Y+existingSec.Height, plan.Placements[0].Y)
+	}
+}

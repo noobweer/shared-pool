@@ -3,10 +3,12 @@ package poolmcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shared-pool/server/internal/auth"
+	"github.com/shared-pool/server/internal/pool"
 )
 
 type getSectionInput struct {
@@ -29,7 +31,10 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 		}
 		sec, err := deps.PoolSvc.GetSectionByRef(ctx, u.ID, in.Ref)
 		if err != nil {
-			return nil, nil, fmt.Errorf("section %q not found", in.Ref)
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, nil, fmt.Errorf("section %q not found", in.Ref)
+			}
+			return nil, nil, err
 		}
 
 		rows, err := deps.PoolSvc.ListItemsBySection(ctx, u.ID, sec.ID)
@@ -40,15 +45,15 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 		itemsOut := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
 			itemsOut = append(itemsOut, map[string]any{
-				"ref_tag":      "pool:" + r.ShortID,
-				"title":        r.Title,
-				"kind":         r.Kind,
-				"url":          r.Url,
-				"domain":       r.Domain,
-				"tags":         r.Tags,
-				"user_note":    r.UserNote,
-				"user_note_en": r.UserNoteEn,
-				"ai_summary":   r.AiSummary,
+				"ref_tag":      "pool:" + r.Item.ShortID,
+				"title":        r.Item.Title,
+				"kind":         r.Item.Kind,
+				"url":          r.Item.Url,
+				"domain":       r.Item.Domain,
+				"tags":         r.Item.Tags,
+				"user_note":    r.Item.UserNote,
+				"user_note_en": r.Item.UserNoteEn,
+				"ai_summary":   r.Item.AiSummary,
 			})
 		}
 
@@ -68,9 +73,9 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 				if imgCount >= 6 {
 					break
 				}
-				if img := loadImageContent(deps.Media, r.ThumbPath, r.MediaPath); img != nil {
+				if img := loadImageContent(deps.Media, r.Item.ThumbPath, r.Item.MediaPath); img != nil {
 					content = append(content,
-						&mcp.TextContent{Text: fmt.Sprintf("Preview for %s (%s):", "pool:"+r.ShortID, r.Title)},
+						&mcp.TextContent{Text: fmt.Sprintf("Preview for %s (%s):", "pool:"+r.Item.ShortID, r.Item.Title)},
 						img,
 					)
 					imgCount++
@@ -115,7 +120,10 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 		}
 		sp, err := deps.PoolSvc.ResolveSpaceByRef(ctx, u.ID, in.Space)
 		if err != nil {
-			return nil, nil, fmt.Errorf("space %q not found", in.Space)
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, nil, fmt.Errorf("space %q not found", in.Space)
+			}
+			return nil, nil, err
 		}
 		rows, err := deps.PoolSvc.ListSections(ctx, u.ID, sp.ID)
 		if err != nil {
