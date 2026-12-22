@@ -1,6 +1,7 @@
 import {
   fetchWithTimeout,
   getConfig,
+  isAllowedServerUrl,
   isHttpUrl,
   isLocalHostUrl,
   isPlainHttpUrl,
@@ -36,6 +37,7 @@ let currentTabUrl = ''
 let lastRefTag = ''
 let copyTimer = null
 let isConfigured = false
+let isSaving = false
 
 function showView(name) {
   loadingView.hidden = name !== 'loading'
@@ -114,10 +116,16 @@ async function init() {
   serverUrlInput.value = cfg.serverUrl || 'http://localhost:8080'
   apiTokenInput.value = cfg.apiToken || ''
 
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  currentTabUrl = tab?.url || ''
-  tabTitleEl.textContent = tab?.title || 'Untitled page'
-  tabUrlEl.textContent = currentTabUrl
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    currentTabUrl = tab?.url || ''
+    tabTitleEl.textContent = tab?.title || 'Untitled page'
+    tabUrlEl.textContent = currentTabUrl
+  } catch {
+    currentTabUrl = ''
+    tabTitleEl.textContent = 'Untitled page'
+    tabUrlEl.textContent = ''
+  }
   updateTabValidityUI()
 
   if (!cfg.serverUrl || !cfg.apiToken) {
@@ -125,8 +133,25 @@ async function init() {
     showView('settings')
     return
   }
+  if (!isAllowedServerUrl(cfg.serverUrl)) {
+    isConfigured = false
+    settingsMsg.textContent = 'Use https:// for remote servers (http:// is only for localhost).'
+    settingsMsg.classList.add('is-error')
+    showView('settings')
+    return
+  }
 
   try {
+    const hasPerm = await chrome.permissions.contains({
+      origins: [originPattern(cfg.serverUrl)],
+    })
+    if (!hasPerm) {
+      isConfigured = false
+      settingsMsg.textContent = 'Host permission was revoked. Click Connect to restore access.'
+      settingsMsg.classList.add('is-error')
+      showView('settings')
+      return
+    }
     await loadSpaces(cfg)
     isConfigured = true
     showView('capture')
@@ -158,6 +183,11 @@ settingsForm.addEventListener('submit', async (e) => {
     settingsMsg.classList.add('is-error')
     return
   }
+  if (!isAllowedServerUrl(serverUrl)) {
+    settingsMsg.textContent = 'Server URL must not include embedded username or password.'
+    settingsMsg.classList.add('is-error')
+    return
+  }
 
   saveSettingsBtn.disabled = true
   saveSettingsBtn.textContent = 'Connecting…'
@@ -175,7 +205,8 @@ settingsForm.addEventListener('submit', async (e) => {
     }
 
     const prevCfg = await getConfig()
-    const preserveDefault = prevCfg.serverUrl === serverUrl ? prevCfg.defaultSpaceId : ''
+    const preserveDefault =
+      prevCfg.serverUrl.toLowerCase() === serverUrl.toLowerCase() ? prevCfg.defaultSpaceId : ''
     // Verify connection BEFORE persisting credentials or defaultSpaceId.
     const resolvedSpaceId = await loadSpaces(
       { serverUrl, apiToken, defaultSpaceId: preserveDefault },
@@ -208,27 +239,35 @@ spaceSelect.addEventListener('change', async () => {
 })
 
 async function submitCapture(force = false) {
-  if (!isHttpUrl(currentTabUrl)) return
-  const cfg = await getConfig()
-  if (!cfg.serverUrl || !cfg.apiToken) {
-    isConfigured = false
-    settingsMsg.textContent = 'Enter your Server URL and API Token to save pages.'
-    settingsMsg.classList.add('is-error')
-    showView('settings')
-    return
-  }
-
+  if (isSaving || !isHttpUrl(currentTabUrl)) return
+  isSaving = true
   saveBtn.disabled = true
   forceSaveBtn.disabled = true
   saveBtn.textContent = 'Saving…'
   resultBox.hidden = true
 
-  const tags = tagsInput.value
-    .split(',')
-    .map((t) => t.trim().toLowerCase().replace(/^#/, ''))
-    .filter(Boolean)
-
   try {
+    const cfg = await getConfig()
+    if (!cfg.serverUrl || !cfg.apiToken) {
+      isConfigured = false
+      settingsMsg.textContent = 'Enter your Server URL and API Token to save pages.'
+      settingsMsg.classList.add('is-error')
+      showView('settings')
+      return
+    }
+    if (!isAllowedServerUrl(cfg.serverUrl)) {
+      isConfigured = false
+      settingsMsg.textContent = 'Use https:// for remote servers (http:// is only for localhost).'
+      settingsMsg.classList.add('is-error')
+      showView('settings')
+      return
+    }
+
+    const tags = tagsInput.value
+      .split(',')
+      .map((t) => t.trim().toLowerCase().replace(/^#/, ''))
+      .filter(Boolean)
+
     const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/items`, {
       method: 'POST',
       headers: {
@@ -267,6 +306,7 @@ async function submitCapture(force = false) {
     const msg = err?.name === 'AbortError' ? 'Request timed out' : err?.message || String(err)
     setResult(`Error: ${msg}`, { isError: true })
   } finally {
+    isSaving = false
     saveBtn.disabled = !isHttpUrl(currentTabUrl)
     forceSaveBtn.disabled = false
     saveBtn.textContent = 'Save tab'
@@ -287,6 +327,7 @@ copyRefBtn.addEventListener('click', async () => {
   const tag = lastRefTag
   try {
     await navigator.clipboard.writeText(tag)
+    if (lastRefTag !== tag) return
     copyRefBtn.textContent = 'Copied ✓'
     if (copyTimer) clearTimeout(copyTimer)
     copyTimer = setTimeout(() => {
@@ -296,6 +337,7 @@ copyRefBtn.addEventListener('click', async () => {
       }
     }, 1500)
   } catch {
+    if (lastRefTag !== tag) return
     copyRefBtn.textContent = 'Copy failed'
   }
 })

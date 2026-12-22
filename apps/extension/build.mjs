@@ -87,14 +87,14 @@ function createZip(entries) {
   return Buffer.concat([...localParts, centralBuf, eocd])
 }
 
-const IGNORED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
+const IGNORED_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini'])
 
 function collectFiles(entryPath, out = []) {
   const full = join(EXT_DIR, entryPath)
   const st = statSync(full)
   if (st.isDirectory()) {
     for (const child of readdirSync(full).toSorted()) {
-      if (child.startsWith('.') || IGNORED_NAMES.has(child)) continue
+      if (child.startsWith('.') || IGNORED_NAMES.has(child.toLowerCase())) continue
       collectFiles(join(entryPath, child), out)
     }
   } else {

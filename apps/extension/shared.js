@@ -26,9 +26,25 @@ export function isLocalHostUrl(url) {
   }
 }
 
+export function isAllowedServerUrl(url) {
+  if (!isHttpUrl(url)) return false
+  try {
+    const u = new URL(url.trim())
+    if (u.username || u.password) return false
+    if (u.protocol === 'http:' && !isLocalHostUrl(url)) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function originPattern(serverUrl) {
+  if (!isHttpUrl(serverUrl)) {
+    throw new Error('Server URL must be http:// or https://')
+  }
   const u = new URL(serverUrl.trim())
-  return `${u.origin}/*`
+  // Firefox rejects ports in match patterns (Bugzilla #1362809); omitting port matches all ports on host in both Chrome & Firefox.
+  return `${u.protocol}//${u.hostname}/*`
 }
 
 export async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {

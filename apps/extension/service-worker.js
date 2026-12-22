@@ -1,5 +1,5 @@
 // Manifest V3 Service Worker — reads config from chrome.storage.local on every event.
-import { fetchWithTimeout, getConfig, isHttpUrl } from './shared.js'
+import { fetchWithTimeout, getConfig, isAllowedServerUrl, isHttpUrl } from './shared.js'
 
 const MENU_SAVE_PAGE = 'sp-save-page'
 const MENU_SAVE_LINK = 'sp-save-link'
@@ -57,7 +57,7 @@ async function flashBadge(text, color) {
       chrome.alarms.clear(ALARM_CLEAR_BADGE).catch(() => {})
     }, 2500)
     // 1-minute backup alarm in case the MV3 service worker suspends before setTimeout fires.
-    chrome.alarms.create(ALARM_CLEAR_BADGE, { delayInMinutes: 1 })
+    chrome.alarms.create(ALARM_CLEAR_BADGE, { delayInMinutes: 1 }).catch(() => {})
   } catch {
     // ignore badge errors
   }
@@ -92,6 +92,14 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
     )
     return { ok: false, error: 'Not configured' }
   }
+  if (!isAllowedServerUrl(cfg.serverUrl)) {
+    await flashBadge('!', '#dc2626')
+    await notify(
+      'Insecure server URL',
+      'Use https:// for remote servers (http:// is only allowed for localhost).',
+    )
+    return { ok: false, error: 'Insecure server URL' }
+  }
 
   const body = { url: targetUrl }
   if (spaceId) body.space_id = spaceId
@@ -109,9 +117,10 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }))
+    const detail = err?.detail || `Server returned ${res.status}`
     await flashBadge('!', '#dc2626')
-    await notify('Save failed', err.detail || `Server returned ${res.status}`)
-    return { ok: false, error: err.detail || 'Request failed' }
+    await notify('Save failed', detail)
+    return { ok: false, error: detail }
   }
 
   const data = await res.json().catch(() => null)
