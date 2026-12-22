@@ -39,7 +39,8 @@ body {
   overflow-y: auto;
   background: var(--bg-elevated);
   color: var(--fg-primary);
-  font-family: 'Onest Variable', 'Onest', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family:
+    'Onest Variable', 'Onest', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 13.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -110,9 +111,14 @@ body {
   cursor: pointer;
 }
 
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--fg-primary);
+}
+
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .icon-btn svg {
@@ -196,6 +202,13 @@ input:hover:not(:disabled),
 select:hover:not(:disabled),
 textarea:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 input:focus-visible,
@@ -298,6 +311,7 @@ button:focus-visible {
 
 .result {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -356,6 +370,11 @@ button:focus-visible {
   cursor: pointer;
 }
 
-.chip-btn:hover {
+.chip-btn:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.chip-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }

@@ -1,13 +1,12 @@
-// Manifest V3 Service Worker — zero in-memory state; reads config from chrome.storage.local on every event.
+// Manifest V3 Service Worker — reads config from chrome.storage.local on every event.
+import { fetchWithTimeout, getConfig, isAllowedServerUrl, isHttpUrl } from './shared.js'
 
 const MENU_SAVE_PAGE = 'sp-save-page'
 const MENU_SAVE_LINK = 'sp-save-link'
 const MENU_SAVE_IMAGE = 'sp-save-image'
 const ALARM_CLEAR_BADGE = 'sp-clear-badge'
 
-function isHttpUrl(url) {
-  return typeof url === 'string' && /^https?:\/\//i.test(url.trim())
-}
+let badgeTimer = null
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
@@ -29,30 +28,36 @@ chrome.runtime.onInstalled.addListener(() => {
   })
 })
 
-chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === ALARM_CLEAR_BADGE) {
-    try {
-      await chrome.action.setBadgeText({ text: '' })
-    } catch {
-      // ignore if action unavailable
-    }
+async function clearBadge() {
+  if (badgeTimer) {
+    clearTimeout(badgeTimer)
+    badgeTimer = null
   }
-})
-
-async function getConfig() {
-  const data = await chrome.storage.local.get(['serverUrl', 'apiToken', 'defaultSpaceId'])
-  return {
-    serverUrl: (data.serverUrl || '').replace(/\/+$/, ''),
-    apiToken: data.apiToken || '',
-    defaultSpaceId: data.defaultSpaceId || '',
+  try {
+    await chrome.action.setBadgeText({ text: '' })
+  } catch {
+    // ignore if action unavailable
   }
 }
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === ALARM_CLEAR_BADGE) {
+    await clearBadge()
+  }
+})
 
 async function flashBadge(text, color) {
   try {
     await chrome.action.setBadgeText({ text })
     await chrome.action.setBadgeBackgroundColor({ color })
-    chrome.alarms.create(ALARM_CLEAR_BADGE, { when: Date.now() + 2500 })
+    if (badgeTimer) clearTimeout(badgeTimer)
+    badgeTimer = setTimeout(() => {
+      badgeTimer = null
+      chrome.action.setBadgeText({ text: '' }).catch(() => {})
+      chrome.alarms.clear(ALARM_CLEAR_BADGE).catch(() => {})
+    }, 2500)
+    // 1-minute backup alarm in case the MV3 service worker suspends before setTimeout fires.
+    chrome.alarms.create(ALARM_CLEAR_BADGE, { delayInMinutes: 1 }).catch(() => {})
   } catch {
     // ignore badge errors
   }
@@ -68,16 +73,6 @@ async function notify(title, message) {
     })
   } catch {
     // ignore when OS notifications are disabled
-  }
-}
-
-async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    return await fetch(url, { ...options, signal: controller.signal })
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -97,6 +92,14 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
     )
     return { ok: false, error: 'Not configured' }
   }
+  if (!isAllowedServerUrl(cfg.serverUrl)) {
+    await flashBadge('!', '#dc2626')
+    await notify(
+      'Insecure server URL',
+      'Use https:// for remote servers (http:// is only allowed for localhost).',
+    )
+    return { ok: false, error: 'Insecure server URL' }
+  }
 
   const body = { url: targetUrl }
   if (spaceId) body.space_id = spaceId
@@ -114,9 +117,10 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }))
+    const detail = err?.detail || `Server returned ${res.status}`
     await flashBadge('!', '#dc2626')
-    await notify('Save failed', err.detail || `Server returned ${res.status}`)
-    return { ok: false, error: err.detail || 'Request failed' }
+    await notify('Save failed', detail)
+    return { ok: false, error: detail }
   }
 
   const data = await res.json().catch(() => null)
