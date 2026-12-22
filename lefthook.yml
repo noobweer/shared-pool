@@ -7,7 +7,14 @@ pre-commit:
     web-fmt:
       glob: "*.{ts,tsx,vue,js,mjs,css,json}"
       run: bun run fmt:check
+    web-typecheck:
+      glob: "apps/web/**/*.{ts,tsx,vue}"
+      run: bun run typecheck:web
     go-vet:
       root: apps/server
       glob: "*.go"
       run: go vet ./...
+    go-test:
+      root: apps/server
+      glob: "*.go"
+      run: go test -count=1 ./...

@@ -10,15 +10,16 @@
     "build:web": "bun --cwd apps/web build",
     "build:ext": "bun apps/extension/build.mjs",
     "typecheck:web": "bun --cwd apps/web typecheck",
+    "test": "bun --cwd apps/web test",
     "gen:api": "bun --cwd packages/api-client generate",
-    "lint": "oxlint apps/web/src packages/api-client/src",
-    "fmt": "oxfmt apps/web/src packages/api-client/src",
-    "fmt:check": "oxfmt --check apps/web/src packages/api-client/src",
+    "lint": "oxlint apps/web/src packages/api-client/src apps/extension",
+    "fmt": "oxfmt apps/web/src packages/api-client/src apps/extension",
+    "fmt:check": "oxfmt --check apps/web/src packages/api-client/src apps/extension",
     "prepare": "lefthook install"
   },
   "devDependencies": {
     "lefthook": "^1.11.13",
-    "oxfmt": "latest",
-    "oxlint": "latest"
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0"
   }
 }
