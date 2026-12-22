@@ -51,17 +51,17 @@ const createItem = `-- name: CreateItem :one
 INSERT INTO items (
     short_id, space_id, section_id, created_by, kind,
     url, canonical_url, domain, title, ai_summary,
-    user_note, user_note_en, tags, media_path, thumb_path,
+    user_note, user_note_en, tags, media_path, thumb_path, media_sha256,
     media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w,
     enrichment_status, raw_meta
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
-    $11, $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21,
-    $22, $23
+    $11, $12, $13, $14, $15, $16,
+    $17, $18, $19, $20, $21, $22,
+    $23, $24
 )
-RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at
+RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at, media_sha256, embedding, embedding_status, embedding_model, embedding_updated_at
 `
 
 type CreateItemParams struct {
@@ -80,6 +80,7 @@ type CreateItemParams struct {
 	Tags             []string      `json:"tags"`
 	MediaPath        string        `json:"media_path"`
 	ThumbPath        string        `json:"thumb_path"`
+	MediaSha256      string        `json:"media_sha256"`
 	MediaWidth       int32         `json:"media_width"`
 	MediaHeight      int32         `json:"media_height"`
 	CanvasPlaced     bool          `json:"canvas_placed"`
@@ -107,6 +108,7 @@ func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, e
 		arg.Tags,
 		arg.MediaPath,
 		arg.ThumbPath,
+		arg.MediaSha256,
 		arg.MediaWidth,
 		arg.MediaHeight,
 		arg.CanvasPlaced,
@@ -145,6 +147,11 @@ func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, e
 		&i.SearchVector,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MediaSha256,
+		&i.Embedding,
+		&i.EmbeddingStatus,
+		&i.EmbeddingModel,
+		&i.EmbeddingUpdatedAt,
 	)
 	return i, err
 }
@@ -167,7 +174,7 @@ func (q *Queries) DeleteItemScoped(ctx context.Context, arg DeleteItemScopedPara
 }
 
 const findDuplicateByCanonicalURL = `-- name: FindDuplicateByCanonicalURL :one
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
@@ -220,6 +227,11 @@ func (q *Queries) FindDuplicateByCanonicalURL(ctx context.Context, arg FindDupli
 		&i.Item.SearchVector,
 		&i.Item.CreatedAt,
 		&i.Item.UpdatedAt,
+		&i.Item.MediaSha256,
+		&i.Item.Embedding,
+		&i.Item.EmbeddingStatus,
+		&i.Item.EmbeddingModel,
+		&i.Item.EmbeddingUpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -227,7 +239,7 @@ func (q *Queries) FindDuplicateByCanonicalURL(ctx context.Context, arg FindDupli
 }
 
 const getItemByIDForUser = `-- name: GetItemByIDForUser :one
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
@@ -276,6 +288,11 @@ func (q *Queries) GetItemByIDForUser(ctx context.Context, arg GetItemByIDForUser
 		&i.Item.SearchVector,
 		&i.Item.CreatedAt,
 		&i.Item.UpdatedAt,
+		&i.Item.MediaSha256,
+		&i.Item.Embedding,
+		&i.Item.EmbeddingStatus,
+		&i.Item.EmbeddingModel,
+		&i.Item.EmbeddingUpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -283,7 +300,7 @@ func (q *Queries) GetItemByIDForUser(ctx context.Context, arg GetItemByIDForUser
 }
 
 const getItemByShortIDForUser = `-- name: GetItemByShortIDForUser :one
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
@@ -332,6 +349,11 @@ func (q *Queries) GetItemByShortIDForUser(ctx context.Context, arg GetItemByShor
 		&i.Item.SearchVector,
 		&i.Item.CreatedAt,
 		&i.Item.UpdatedAt,
+		&i.Item.MediaSha256,
+		&i.Item.Embedding,
+		&i.Item.EmbeddingStatus,
+		&i.Item.EmbeddingModel,
+		&i.Item.EmbeddingUpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -339,7 +361,7 @@ func (q *Queries) GetItemByShortIDForUser(ctx context.Context, arg GetItemByShor
 }
 
 const getItemWritableByUser = `-- name: GetItemWritableByUser :one
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
@@ -388,6 +410,11 @@ func (q *Queries) GetItemWritableByUser(ctx context.Context, arg GetItemWritable
 		&i.Item.SearchVector,
 		&i.Item.CreatedAt,
 		&i.Item.UpdatedAt,
+		&i.Item.MediaSha256,
+		&i.Item.Embedding,
+		&i.Item.EmbeddingStatus,
+		&i.Item.EmbeddingModel,
+		&i.Item.EmbeddingUpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -395,7 +422,7 @@ func (q *Queries) GetItemWritableByUser(ctx context.Context, arg GetItemWritable
 }
 
 const getItemWritableForUpdate = `-- name: GetItemWritableForUpdate :one
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
@@ -445,6 +472,11 @@ func (q *Queries) GetItemWritableForUpdate(ctx context.Context, arg GetItemWrita
 		&i.Item.SearchVector,
 		&i.Item.CreatedAt,
 		&i.Item.UpdatedAt,
+		&i.Item.MediaSha256,
+		&i.Item.Embedding,
+		&i.Item.EmbeddingStatus,
+		&i.Item.EmbeddingModel,
+		&i.Item.EmbeddingUpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -485,7 +517,7 @@ func (q *Queries) GetSpaceByNameOrShortIDForUser(ctx context.Context, arg GetSpa
 }
 
 const listItems = `-- name: ListItems :many
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
@@ -574,6 +606,11 @@ func (q *Queries) ListItems(ctx context.Context, arg ListItemsParams) ([]ListIte
 			&i.Item.SearchVector,
 			&i.Item.CreatedAt,
 			&i.Item.UpdatedAt,
+			&i.Item.MediaSha256,
+			&i.Item.Embedding,
+			&i.Item.EmbeddingStatus,
+			&i.Item.EmbeddingModel,
+			&i.Item.EmbeddingUpdatedAt,
 			&i.SpaceName,
 			&i.SpaceShortID,
 		); err != nil {
@@ -588,7 +625,7 @@ func (q *Queries) ListItems(ctx context.Context, arg ListItemsParams) ([]ListIte
 }
 
 const listItemsBySectionForUser = `-- name: ListItemsBySectionForUser :many
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
@@ -645,6 +682,11 @@ func (q *Queries) ListItemsBySectionForUser(ctx context.Context, arg ListItemsBy
 			&i.Item.SearchVector,
 			&i.Item.CreatedAt,
 			&i.Item.UpdatedAt,
+			&i.Item.MediaSha256,
+			&i.Item.Embedding,
+			&i.Item.EmbeddingStatus,
+			&i.Item.EmbeddingModel,
+			&i.Item.EmbeddingUpdatedAt,
 			&i.SpaceName,
 			&i.SpaceShortID,
 		); err != nil {
@@ -659,7 +701,7 @@ func (q *Queries) ListItemsBySectionForUser(ctx context.Context, arg ListItemsBy
 }
 
 const listItemsBySpaceRaw = `-- name: ListItemsBySpaceRaw :many
-SELECT id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at FROM items
+SELECT id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at, media_sha256, embedding, embedding_status, embedding_model, embedding_updated_at FROM items
 WHERE space_id = $1
 ORDER BY created_at DESC
 LIMIT 200
@@ -702,6 +744,11 @@ func (q *Queries) ListItemsBySpaceRaw(ctx context.Context, spaceID uuid.UUID) ([
 			&i.SearchVector,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MediaSha256,
+			&i.Embedding,
+			&i.EmbeddingStatus,
+			&i.EmbeddingModel,
+			&i.EmbeddingUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -721,7 +768,7 @@ WITH next_owner AS (
     ORDER BY created_at ASC
     LIMIT 1
 )
-SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at
 FROM items i
 JOIN next_owner n ON n.created_by = i.created_by
 WHERE i.enrichment_status = 'pending'
@@ -766,6 +813,11 @@ func (q *Queries) ListPendingEnrichmentForNextUser(ctx context.Context, limit in
 			&i.SearchVector,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MediaSha256,
+			&i.Embedding,
+			&i.EmbeddingStatus,
+			&i.EmbeddingModel,
+			&i.EmbeddingUpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -859,6 +911,10 @@ SET
         ORDER BY t
     ),
     enrichment_status = $5::text,
+    embedding_status = CASE
+        WHEN $5::text IN ('done', 'failed', 'skipped') THEN 'pending'
+        ELSE embedding_status
+    END,
     updated_at = NOW()
 WHERE id = $6
 `
@@ -975,7 +1031,7 @@ SET
     canvas_w = COALESCE($8, canvas_w),
     updated_at = NOW()
 WHERE id = $9 AND space_id = $10
-RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at
+RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at, media_sha256, embedding, embedding_status, embedding_model, embedding_updated_at
 `
 
 type UpdateItemParams struct {
@@ -1033,6 +1089,11 @@ func (q *Queries) UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, e
 		&i.SearchVector,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MediaSha256,
+		&i.Embedding,
+		&i.EmbeddingStatus,
+		&i.EmbeddingModel,
+		&i.EmbeddingUpdatedAt,
 	)
 	return i, err
 }
@@ -1101,7 +1162,7 @@ SET
     canvas_w = $7,
     updated_at = NOW()
 WHERE id = $1 AND space_id = $2
-RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at
+RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at, media_sha256, embedding, embedding_status, embedding_model, embedding_updated_at
 `
 
 type UpdateItemCanvasPlacementScopedParams struct {
@@ -1153,6 +1214,11 @@ func (q *Queries) UpdateItemCanvasPlacementScoped(ctx context.Context, arg Updat
 		&i.SearchVector,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.MediaSha256,
+		&i.Embedding,
+		&i.EmbeddingStatus,
+		&i.EmbeddingModel,
+		&i.EmbeddingUpdatedAt,
 	)
 	return i, err
 }

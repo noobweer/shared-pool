@@ -30,6 +30,8 @@ import (
 
 func main() {
 	exportOpenAPI := flag.String("export-openapi", "", "Export OpenAPI 3.1 JSON to the given path and exit")
+	cleanupOrphans := flag.Bool("cleanup-orphans", false, "Remove unreferenced media files older than 1 hour and exit")
+	backfillEmbeddings := flag.Bool("backfill-embeddings", false, "Queue missing/outdated items for embedding generation and exit")
 	flag.Parse()
 
 	if *exportOpenAPI != "" {
@@ -55,10 +57,44 @@ func main() {
 	}
 
 	queries := dbqueries.New(dbPool)
+	if *cleanupOrphans {
+		paths, err := queries.ListItemMediaPaths(ctx)
+		if err != nil {
+			slog.Error("list item media paths failed", "err", err)
+			os.Exit(1)
+		}
+		keep := make(map[string]struct{}, len(paths)*2)
+		for _, p := range paths {
+			if p.MediaPath != "" {
+				keep[p.MediaPath] = struct{}{}
+			}
+			if p.ThumbPath != "" {
+				keep[p.ThumbPath] = struct{}{}
+			}
+		}
+		removed, err := mediaStore.CleanOrphans(keep, time.Hour)
+		if err != nil {
+			slog.Error("orphan cleanup failed", "err", err)
+			os.Exit(1)
+		}
+		slog.Info("media orphan cleanup finished", "removed", removed)
+		return
+	}
+
 	eventBroker := events.NewBroker()
 	authSvc := auth.NewService(dbPool, queries, eventBroker)
 	aiSvc := ai.NewService(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiEmbeddingModel, mediaStore, queries)
 	aiSvc.SetEvents(eventBroker)
+	if *backfillEmbeddings {
+		n, err := aiSvc.RunEmbeddingBackfill(ctx)
+		if err != nil {
+			slog.Error("embedding backfill failed", "err", err)
+			os.Exit(1)
+		}
+		slog.Info("queued items for embedding backfill", "count", n, "model", aiSvc.EmbeddingModelName())
+		return
+	}
+
 	ext := extract.New()
 	poolSvc := pool.NewService(dbPool, queries, ext, mediaStore, aiSvc)
 	poolSvc.SetEvents(eventBroker)
@@ -67,10 +103,14 @@ func main() {
 	tgBot.SetPublicBaseURL(publicBaseURL)
 
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		aiSvc.StartWorker(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		aiSvc.StartEmbeddingWorker(ctx)
 	}()
 	go func() {
 		defer wg.Done()

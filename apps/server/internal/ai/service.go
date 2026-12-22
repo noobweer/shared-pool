@@ -23,11 +23,15 @@ type Service struct {
 	queries        *db.Queries
 	events         events.Publisher
 
-	wakeCh      chan struct{}
-	mu          sync.RWMutex
-	client      *genai.Client
-	failCount   int
-	retryCounts map[uuid.UUID]int
+	wakeCh           chan struct{}
+	embedWakeCh      chan struct{}
+	mu               sync.RWMutex
+	client           *genai.Client
+	failCount        int
+	embedFailCount   int
+	retryCounts      map[uuid.UUID]int
+	embedRetryCounts map[uuid.UUID]int
+	embedCache       *queryVecCache
 }
 
 func NewService(apiKey, model, embeddingModel string, mediaStore *media.Store, queries *db.Queries) *Service {
@@ -35,13 +39,16 @@ func NewService(apiKey, model, embeddingModel string, mediaStore *media.Store, q
 		model = "gemini-flash-lite-latest"
 	}
 	return &Service{
-		apiKey:         strings.TrimSpace(apiKey),
-		model:          model,
-		embeddingModel: embeddingModel,
-		media:          mediaStore,
-		queries:        queries,
-		wakeCh:         make(chan struct{}, 1),
-		retryCounts:    make(map[uuid.UUID]int),
+		apiKey:           strings.TrimSpace(apiKey),
+		model:            model,
+		embeddingModel:   strings.TrimSpace(embeddingModel),
+		media:            mediaStore,
+		queries:          queries,
+		wakeCh:           make(chan struct{}, 1),
+		embedWakeCh:      make(chan struct{}, 1),
+		retryCounts:      make(map[uuid.UUID]int),
+		embedRetryCounts: make(map[uuid.UUID]int),
+		embedCache:       newQueryVecCache(queryCacheCapacity),
 	}
 }
 
@@ -63,6 +70,26 @@ func (s *Service) clearRetryCount(id uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.retryCounts, id)
+}
+
+func (s *Service) consumeEmbedRetryOnce(id uuid.UUID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.embedRetryCounts == nil {
+		s.embedRetryCounts = make(map[uuid.UUID]int)
+	}
+	if s.embedRetryCounts[id] < 1 {
+		s.embedRetryCounts[id]++
+		return true
+	}
+	delete(s.embedRetryCounts, id)
+	return false
+}
+
+func (s *Service) clearEmbedRetryCount(id uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.embedRetryCounts, id)
 }
 
 func (s *Service) SetEvents(pub events.Publisher) {

@@ -2,15 +2,15 @@
 INSERT INTO items (
     short_id, space_id, section_id, created_by, kind,
     url, canonical_url, domain, title, ai_summary,
-    user_note, user_note_en, tags, media_path, thumb_path,
+    user_note, user_note_en, tags, media_path, thumb_path, media_sha256,
     media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w,
     enrichment_status, raw_meta
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
-    $11, $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21,
-    $22, $23
+    $11, $12, $13, $14, $15, $16,
+    $17, $18, $19, $20, $21, $22,
+    $23, $24
 )
 RETURNING *;
 
@@ -248,6 +248,10 @@ SET
         ORDER BY t
     ),
     enrichment_status = sqlc.arg('enrichment_status')::text,
+    embedding_status = CASE
+        WHEN sqlc.arg('enrichment_status')::text IN ('done', 'failed', 'skipped') THEN 'pending'
+        ELSE embedding_status
+    END,
     updated_at = NOW()
 WHERE id = sqlc.arg('id');
 
