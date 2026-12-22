@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/media"
@@ -22,10 +23,11 @@ type Service struct {
 	queries        *db.Queries
 	events         events.Publisher
 
-	wakeCh    chan struct{}
-	mu        sync.RWMutex
-	client    *genai.Client
-	failCount int
+	wakeCh      chan struct{}
+	mu          sync.RWMutex
+	client      *genai.Client
+	failCount   int
+	retryCounts map[uuid.UUID]int
 }
 
 func NewService(apiKey, model, embeddingModel string, mediaStore *media.Store, queries *db.Queries) *Service {
@@ -39,7 +41,28 @@ func NewService(apiKey, model, embeddingModel string, mediaStore *media.Store, q
 		media:          mediaStore,
 		queries:        queries,
 		wakeCh:         make(chan struct{}, 1),
+		retryCounts:    make(map[uuid.UUID]int),
 	}
+}
+
+func (s *Service) consumeRetryOnce(id uuid.UUID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retryCounts == nil {
+		s.retryCounts = make(map[uuid.UUID]int)
+	}
+	if s.retryCounts[id] < 1 {
+		s.retryCounts[id]++
+		return true
+	}
+	delete(s.retryCounts, id)
+	return false
+}
+
+func (s *Service) clearRetryCount(id uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.retryCounts, id)
 }
 
 func (s *Service) SetEvents(pub events.Publisher) {

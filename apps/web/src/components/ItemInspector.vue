@@ -23,7 +23,7 @@ import ItemInspectorActions from '@/components/inspector/ItemInspectorActions.vu
 import ItemInspectorForm from '@/components/inspector/ItemInspectorForm.vue'
 import { useCanHover } from '@/composables/useCanHover'
 import { useCopyTag } from '@/composables/useCopyTag'
-import { api } from '@/lib/api'
+import { api, toApiError } from '@/lib/api'
 import { useAppStore } from '@/stores/app'
 import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
 
@@ -76,13 +76,18 @@ const effectiveTags = computed(() => {
 
 const effectiveTitle = computed(() => title.value.trim())
 
+function tagsEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((v, i) => v === b[i])
+}
+
 const isDirty = computed(() => {
   if (!props.item) return false
   return (
     effectiveTitle.value !== props.item.title ||
     userNote.value !== props.item.user_note ||
     spaceId.value !== props.item.space_id ||
-    effectiveTags.value.join(',') !== (props.item.tags ?? []).join(',')
+    !tagsEqual(effectiveTags.value, props.item.tags ?? [])
   )
 })
 
@@ -141,14 +146,14 @@ async function saveChanges() {
     if (nextTitle !== props.item.title) body.title = nextTitle
     if (userNote.value !== props.item.user_note) body.user_note = userNote.value
     if (spaceId.value !== props.item.space_id) body.space_id = spaceId.value
-    if (nextTags.join(',') !== (props.item.tags ?? []).join(',')) body.tags = nextTags
+    if (!tagsEqual(nextTags, props.item.tags ?? [])) body.tags = nextTags
 
-    const { data, error } = await api.PATCH('/api/v1/items/{id}', {
+    const { data, error, response } = await api.PATCH('/api/v1/items/{id}', {
       params: { path: { id: props.item.id } },
       body,
     })
     if (error || !data) {
-      toast.error((error as { detail?: string } | null)?.detail || 'Failed to save changes')
+      toast.error(toApiError(error, response, 'Failed to save changes').message)
       return
     }
     title.value = data.item.title
@@ -170,12 +175,12 @@ async function confirmDelete() {
   deleting.value = true
   const id = props.item.id
   try {
-    const { error } = await api.DELETE('/api/v1/items/{id}', {
+    const { error, response } = await api.DELETE('/api/v1/items/{id}', {
       params: { path: { id } },
     })
     confirmDeleteOpen.value = false
     if (error) {
-      toast.error((error as { detail?: string } | null)?.detail || 'Failed to delete item')
+      toast.error(toApiError(error, response, 'Failed to delete item').message)
       return
     }
     emit('deleted', id)
@@ -193,11 +198,11 @@ async function triggerReEnrich() {
   if (!props.item || reEnriching.value) return
   reEnriching.value = true
   try {
-    const { error } = await api.POST('/api/v1/items/{id}/enrich', {
+    const { error, response } = await api.POST('/api/v1/items/{id}/enrich', {
       params: { path: { id: props.item.id } },
     })
     if (error) {
-      toast.error((error as { detail?: string } | null)?.detail || 'Failed to queue AI enrichment')
+      toast.error(toApiError(error, response, 'Failed to queue AI enrichment').message)
       return
     }
     toast.success('Queued for Gemini AI tagging')
@@ -363,6 +368,7 @@ async function triggerReEnrich() {
       />
       <AlertDialogContent
         class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+        @escape-key-down="deleting && $event.preventDefault()"
       >
         <AlertDialogTitle class="text-[16px] font-semibold text-balance">
           Delete this reference?

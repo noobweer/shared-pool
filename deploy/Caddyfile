@@ -9,7 +9,8 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
-		Strict-Transport-Security "max-age=31536000"
+		# Set HSTS_HEADER="" if upstream Traefik already adds Strict-Transport-Security.
+		Strict-Transport-Security "{$HSTS_HEADER:max-age=31536000}"
 		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src {$CSP_CONNECT_SRC:'self'}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	}
 

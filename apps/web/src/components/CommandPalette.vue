@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import type { Item, Space } from '@shared-pool/api-client'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { type ComponentPublicInstance, computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  type ComponentPublicInstance,
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useCopyTag } from '@/composables/useCopyTag'
 import { useTheme } from '@/composables/useTheme'
@@ -32,6 +40,7 @@ const loading = ref(false)
 const hasFetched = ref(false)
 const searchError = ref(false)
 const activeIndex = ref(0)
+const failedImgIds = reactive<Record<string, boolean>>({})
 const rowElMap = new Map<string, HTMLElement>()
 let searchAbort: AbortController | null = null
 
@@ -49,9 +58,15 @@ const matchingSpaces = computed(() => {
   return props.spaces.filter((sp) => sp.name.toLowerCase().includes(q))
 })
 
+const totalNavCount = computed(() => results.value.length + matchingSpaces.value.length)
+
 const activeOptionId = computed(() => {
-  const active = results.value[activeIndex.value]
-  return active ? `cmd-item-${active.id}` : undefined
+  if (activeIndex.value < results.value.length) {
+    const active = results.value[activeIndex.value]
+    return active ? `cmd-item-${active.id}` : undefined
+  }
+  const sp = matchingSpaces.value[activeIndex.value - results.value.length]
+  return sp ? `cmd-space-${sp.id}` : undefined
 })
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -120,6 +135,7 @@ watch(
       hasFetched.value = false
       loading.value = true
       activeIndex.value = 0
+      Object.keys(failedImgIds).forEach((k) => delete failedImgIds[k])
       void executeSearch('')
     } else {
       cancelScheduledSearch()
@@ -146,26 +162,37 @@ function pickSpace(id: string) {
 }
 
 function scrollActiveIntoView() {
-  const active = results.value[activeIndex.value]
-  if (!active) return
-  nextTick(() => rowElMap.get(active.id)?.scrollIntoView({ block: 'nearest' }))
+  const key =
+    activeIndex.value < results.value.length
+      ? results.value[activeIndex.value]?.id
+      : matchingSpaces.value[activeIndex.value - results.value.length]?.id
+  if (!key) return
+  nextTick(() => rowElMap.get(key)?.scrollIntoView({ block: 'nearest' }))
 }
 
 function onInputKeydown(e: KeyboardEvent) {
-  if (e.isComposing || results.value.length === 0) return
+  if (e.isComposing || totalNavCount.value === 0) return
   if (e.key === 'ArrowDown') {
     e.preventDefault()
-    activeIndex.value = (activeIndex.value + 1) % results.value.length
+    activeIndex.value = (activeIndex.value + 1) % totalNavCount.value
     scrollActiveIntoView()
   } else if (e.key === 'ArrowUp') {
     e.preventDefault()
-    activeIndex.value = (activeIndex.value - 1 + results.value.length) % results.value.length
+    activeIndex.value = (activeIndex.value - 1 + totalNavCount.value) % totalNavCount.value
     scrollActiveIntoView()
   } else if (e.key === 'Enter') {
-    const picked = results.value[activeIndex.value]
-    if (picked) {
-      e.preventDefault()
-      pickItem(picked)
+    if (activeIndex.value < results.value.length) {
+      const picked = results.value[activeIndex.value]
+      if (picked) {
+        e.preventDefault()
+        pickItem(picked)
+      }
+    } else {
+      const sp = matchingSpaces.value[activeIndex.value - results.value.length]
+      if (sp) {
+        e.preventDefault()
+        pickSpace(sp.id)
+      }
     }
   }
 }
@@ -192,8 +219,8 @@ function onInputKeydown(e: KeyboardEvent) {
             type="text"
             role="combobox"
             aria-autocomplete="list"
-            :aria-expanded="results.length > 0"
-            :aria-controls="results.length > 0 ? 'command-palette-listbox' : undefined"
+            :aria-expanded="totalNavCount > 0"
+            :aria-controls="totalNavCount > 0 ? 'command-palette-listbox' : undefined"
             :aria-activedescendant="activeOptionId"
             autofocus
             placeholder="Search saved references, tags, notes, or spaces…"
@@ -203,15 +230,14 @@ function onInputKeydown(e: KeyboardEvent) {
           <kbd class="sp-kbd">Esc</kbd>
         </div>
 
-        <div class="max-h-[60dvh] overflow-y-auto p-1.5">
+        <div
+          id="command-palette-listbox"
+          role="listbox"
+          aria-label="Search results"
+          class="max-h-[60dvh] overflow-y-auto p-1.5"
+        >
           <!-- Matching items -->
-          <div
-            v-if="results.length > 0"
-            id="command-palette-listbox"
-            role="listbox"
-            aria-label="Matching references"
-            class="mb-2"
-          >
+          <div v-if="results.length > 0" class="mb-2">
             <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
               {{ query.trim() ? 'Matches' : 'Recent saves' }}
             </div>
@@ -232,10 +258,11 @@ function onInputKeydown(e: KeyboardEvent) {
                 @click="pickItem(item)"
               >
                 <img
-                  v-if="item.thumb_url || item.media_url"
+                  v-if="(item.thumb_url || item.media_url) && !failedImgIds[item.id]"
                   :src="resolveMediaUrl(item.thumb_url || item.media_url)"
                   alt=""
                   class="size-8 shrink-0 rounded-lg object-cover"
+                  @error="failedImgIds[item.id] = true"
                 />
                 <div
                   v-else
@@ -291,10 +318,20 @@ function onInputKeydown(e: KeyboardEvent) {
             <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">Switch space</div>
             <div class="grid grid-cols-2 gap-0.5">
               <button
-                v-for="sp in matchingSpaces"
+                v-for="(sp, sIdx) in matchingSpaces"
+                :id="`cmd-space-${sp.id}`"
                 :key="sp.id"
+                :ref="(el) => setRowRef(sp.id, el)"
+                role="option"
+                :aria-selected="activeIndex === results.length + sIdx"
                 type="button"
                 class="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+                :class="
+                  activeIndex === results.length + sIdx
+                    ? 'bg-[var(--bg-hover)] text-[var(--fg-primary)]'
+                    : ''
+                "
+                @mouseenter="activeIndex = results.length + sIdx"
                 @click="pickSpace(sp.id)"
               >
                 <span class="flex min-w-0 items-center gap-2">

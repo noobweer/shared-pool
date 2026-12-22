@@ -37,6 +37,7 @@ const zoom = ref(1)
 const panX = ref(0)
 const panY = ref(0)
 const dragging = ref(false)
+const imgFailed = ref(false)
 let activePointerId: number | null = null
 let startX = 0
 let startY = 0
@@ -52,6 +53,7 @@ watch(
     panX.value = 0
     panY.value = 0
     dragging.value = false
+    imgFailed.value = false
     activePointerId = null
     touchPoints.clear()
     pinchPrevDist = 0
@@ -270,7 +272,14 @@ useEventListener(
         </div>
 
         <div v-if="item" class="flex items-center justify-center">
+          <div
+            v-if="imgFailed"
+            class="rounded-2xl bg-[var(--bg-surface)] px-6 py-5 text-center text-[13.5px] text-[var(--fg-secondary)]"
+          >
+            Preview image could not be loaded.
+          </div>
           <img
+            v-else
             :src="resolveMediaUrl(item.media_url || item.thumb_url)"
             :alt="item.title"
             draggable="false"
@@ -280,6 +289,7 @@ useEventListener(
               transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`,
               transition: dragging ? 'none' : 'transform 160ms var(--ease-out)',
             }"
+            @error="imgFailed = true"
             @dblclick="toggleDoubleClick"
             @pointerdown="onPointerDown"
             @pointermove="onPointerMove"

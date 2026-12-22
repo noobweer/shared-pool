@@ -127,7 +127,10 @@ watch(
   { immediate: true },
 )
 
+let unmounted = false
+
 onBeforeUnmount(() => {
+  unmounted = true
   if (highlightTimer !== null) {
     clearTimeout(highlightTimer)
     highlightTimer = null
@@ -155,6 +158,7 @@ async function createSectionAtCenter() {
   const el = viewportRef.value
   const cx = el ? (el.clientWidth / 2 - cam.camX.value) / cam.zoom.value - 300 : 100
   const cy = el ? (el.clientHeight / 2 - cam.camY.value) / cam.zoom.value - 200 : 120
+  autoFramedSpaceId.value = props.spaceId
   try {
     const { data, error } = await api.POST('/api/v1/spaces/{space_id}/sections', {
       params: { path: { space_id: props.spaceId } },
@@ -275,7 +279,9 @@ async function deleteSection(sec: Section) {
               toast.error('Section restored, but items could not be re-attached')
             }
           }
-          emit('refresh')
+          if (!unmounted && props.spaceId === snapshot.space_id) {
+            emit('refresh')
+          }
           toast.success(`Restored "${snapshot.title}"`)
         } catch {
           toast.error('Could not restore section')
@@ -289,6 +295,7 @@ async function placeUnplacedItem(it: Item, idxOffset = 0) {
   const el = viewportRef.value
   const cx = el ? (el.clientWidth / 2 - cam.camX.value) / cam.zoom.value - 140 : 120
   const cy = el ? (el.clientHeight / 2 - cam.camY.value) / cam.zoom.value - 120 : 140
+  autoFramedSpaceId.value = props.spaceId
   try {
     const { error } = await api.POST('/api/v1/canvas/batch', {
       body: {
@@ -318,6 +325,7 @@ async function placeAllUnplaced() {
   const el = viewportRef.value
   const baseX = el ? (el.clientWidth / 2 - cam.camX.value) / cam.zoom.value - 420 : 80
   const baseY = el ? (el.clientHeight / 2 - cam.camY.value) / cam.zoom.value - 200 : 120
+  autoFramedSpaceId.value = props.spaceId
   const moves = unplacedItems.value.map((it, idx) => ({
     id: it.id,
     canvas_placed: true,
@@ -326,10 +334,15 @@ async function placeAllUnplaced() {
     canvas_w: DEFAULT_CARD_W,
   }))
   try {
-    const { error } = await api.POST('/api/v1/canvas/batch', { body: { items: moves } })
-    if (error) {
-      toast.error('Failed to place items on canvas')
-      return
+    for (let i = 0; i < moves.length; i += 200) {
+      const { error } = await api.POST('/api/v1/canvas/batch', {
+        body: { items: moves.slice(i, i + 200) },
+      })
+      if (error) {
+        toast.error('Failed to place items on canvas')
+        emit('refresh')
+        return
+      }
     }
     emit('refresh')
     toast.success(`Placed ${moves.length} item(s) on canvas`)
@@ -337,6 +350,14 @@ async function placeAllUnplaced() {
     toast.error('Failed to place items on canvas')
   }
 }
+
+const dotStep = computed(() => Math.max(8, 24 * cam.zoom.value))
+const dotOffsetX = computed(
+  () => ((cam.camX.value % dotStep.value) + dotStep.value) % dotStep.value,
+)
+const dotOffsetY = computed(
+  () => ((cam.camY.value % dotStep.value) + dotStep.value) % dotStep.value,
+)
 </script>
 
 <template>
@@ -351,12 +372,7 @@ async function placeAllUnplaced() {
           ? 'cursor-grab'
           : 'cursor-default'
     "
-    :style="{
-      '--inv-zoom': String(1 / cam.zoom.value),
-      backgroundImage: `radial-gradient(circle, var(--border-strong) 1px, transparent 1px)`,
-      backgroundSize: `${24 * cam.zoom.value}px ${24 * cam.zoom.value}px`,
-      backgroundPosition: `${cam.camX.value}px ${cam.camY.value}px`,
-    }"
+    :style="{ '--inv-zoom': String(1 / cam.zoom.value) }"
     @wheel="cam.onWheel"
     @pointerdown="cam.onViewportPointerDown"
     @pointermove="cam.onViewportPointerMove"
@@ -364,6 +380,21 @@ async function placeAllUnplaced() {
     @pointercancel="cam.onViewportPointerEnd"
     @lostpointercapture="cam.onViewportPointerEnd"
   >
+    <!-- Compositor-friendly dot grid layer (pans via transform instead of background repaint) -->
+    <div
+      aria-hidden="true"
+      class="pointer-events-none fixed inset-0 will-change-transform"
+      :style="{
+        width: `calc(100% + ${dotStep * 2}px)`,
+        height: `calc(100% + ${dotStep * 2}px)`,
+        top: `${-dotStep}px`,
+        left: `${-dotStep}px`,
+        backgroundImage: 'radial-gradient(circle, var(--border-strong) 1px, transparent 1px)',
+        backgroundSize: `${dotStep}px ${dotStep}px`,
+        transform: `translate3d(${dotOffsetX}px, ${dotOffsetY}px, 0)`,
+      }"
+    />
+
     <!-- Transformed Infinite World Layer -->
     <div
       data-canvas-bg="true"

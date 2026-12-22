@@ -39,6 +39,14 @@ JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE i.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor');
 
+-- name: GetItemWritableForUpdate :one
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE i.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor')
+FOR UPDATE OF i;
+
 -- name: GetItemByShortIDForUser :one
 SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
 FROM items i

@@ -39,8 +39,8 @@ type ProposedItemPlacement struct {
 
 type AutoOrganizePlan struct {
 	Mode       string                  `json:"mode"`
-	Sections   []ProposedSection       `json:"sections"`
-	Placements []ProposedItemPlacement `json:"placements"`
+	Sections   []ProposedSection       `json:"sections" maxItems:"50"`
+	Placements []ProposedItemPlacement `json:"placements" maxItems:"200"`
 }
 
 func (s *Service) BuildAutoOrganizePlan(ctx context.Context, items []db.Item, existingSections []db.Section, onlyUnplaced bool) (*AutoOrganizePlan, error) {

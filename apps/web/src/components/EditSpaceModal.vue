@@ -205,6 +205,7 @@ async function confirmDelete() {
       />
       <AlertDialogContent
         class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+        @escape-key-down="deleting && $event.preventDefault()"
       >
         <AlertDialogTitle class="text-[16px] font-semibold text-balance">
           Delete "{{ displaySpace?.name }}"?

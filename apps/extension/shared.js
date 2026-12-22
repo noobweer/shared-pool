@@ -72,3 +72,32 @@ export async function getConfig() {
     defaultSpaceId: data.defaultSpaceId || '',
   }
 }
+
+export async function saveItemURL(cfg, { url, spaceId = '', note = '', tags = [], force = false }) {
+  const body = { url }
+  if (spaceId) body.space_id = spaceId
+  if (note) body.user_note = note
+  if (tags.length) body.tags = tags
+  if (force) body.force = true
+
+  const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/items`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cfg.apiToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => null)
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      error: data?.detail || `Server returned ${res.status}`,
+    }
+  }
+  if (!data?.item) {
+    return { ok: false, status: res.status, error: 'Unexpected server response.' }
+  }
+  return { ok: true, status: res.status, data }
+}

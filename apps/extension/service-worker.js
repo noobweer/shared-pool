@@ -1,11 +1,5 @@
 // Manifest V3 Service Worker — reads config from chrome.storage.local on every event.
-import {
-  fetchWithTimeout,
-  getConfig,
-  isAllowedServerUrl,
-  isHttpUrl,
-  originPattern,
-} from './shared.js'
+import { getConfig, isAllowedServerUrl, isHttpUrl, originPattern, saveItemURL } from './shared.js'
 
 const MENU_SAVE_PAGE = 'sp-save-page'
 const MENU_SAVE_LINK = 'sp-save-link'
@@ -118,35 +112,14 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
     }
   }
 
-  const body = { url: targetUrl }
-  if (spaceId) body.space_id = spaceId
-  if (note) body.user_note = note
-  if (tags.length) body.tags = tags
-
-  const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/items`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.apiToken}`,
-    },
-    body: JSON.stringify(body),
-  })
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }))
-    const detail = err?.detail || `Server returned ${res.status}`
+  const result = await saveItemURL(cfg, { url: targetUrl, spaceId, note, tags })
+  if (!result.ok) {
     await flashBadge('!', '#dc2626')
-    await notify('Save failed', detail)
-    return { ok: false, error: detail }
+    await notify('Save failed', result.error)
+    return { ok: false, error: result.error }
   }
 
-  const data = await res.json().catch(() => null)
-  if (!data?.item) {
-    await flashBadge('!', '#dc2626')
-    await notify('Save failed', 'Unexpected server response.')
-    return { ok: false, error: 'Invalid response' }
-  }
-
+  const { data } = result
   await flashBadge('✓', '#18181b')
   if (data.duplicate) {
     await notify(

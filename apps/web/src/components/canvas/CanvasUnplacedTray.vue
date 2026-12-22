@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { Item } from '@shared-pool/api-client'
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { resolveMediaUrl } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarInboxInLinear from '~icons/solar/inbox-in-linear'
 
-defineProps<{
+const props = defineProps<{
   items: Item[]
   open: boolean
 }>()
@@ -20,6 +20,15 @@ const emit = defineEmits<{
 }>()
 
 const failedIds = reactive<Record<string, boolean>>({})
+
+watch(
+  () => props.items.map((i) => `${i.id}:${i.thumb_url || i.media_url}`).join('|'),
+  () => {
+    for (const key of Object.keys(failedIds)) {
+      delete failedIds[key]
+    }
+  },
+)
 </script>
 
 <template>
@@ -44,7 +53,7 @@ const failedIds = reactive<Record<string, boolean>>({})
 
     <div
       v-else
-      class="sp-overlay flex max-h-[calc(100dvh-160px)] w-[min(18rem,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl"
+      class="sp-overlay flex max-h-[calc(100dvh-160px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-[min(18rem,calc(100vw-24px-env(safe-area-inset-right)-env(safe-area-inset-left)))] flex-col overflow-hidden rounded-2xl"
     >
       <div
         class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-3.5 py-2.5"

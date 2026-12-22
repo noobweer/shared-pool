@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { AutoOrganizePlan, Item, Section } from '@shared-pool/api-client'
-import { useQueryClient } from '@tanstack/vue-query'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
@@ -22,7 +21,6 @@ const emit = defineEmits<{
   applied: []
 }>()
 
-const queryClient = useQueryClient()
 const onlyUnplaced = ref(true)
 const loading = ref(false)
 const loadError = ref(false)
@@ -139,9 +137,18 @@ async function applyPlan() {
               })
               if (delErr) deleteErrors++
             }
-            const { error: undoErr } = await api.POST('/api/v1/canvas/batch', {
-              body: { items: prevItems, sections: prevSections },
-            })
+            let undoErr = false
+            const chunkSize = 200
+            const totalChunks = Math.max(1, Math.ceil(prevItems.length / chunkSize))
+            for (let i = 0; i < totalChunks; i++) {
+              const { error: batchErr } = await api.POST('/api/v1/canvas/batch', {
+                body: {
+                  items: prevItems.slice(i * chunkSize, (i + 1) * chunkSize),
+                  sections: i === 0 ? prevSections : undefined,
+                },
+              })
+              if (batchErr) undoErr = true
+            }
             if (undoErr || deleteErrors > 0) {
               emit('applied')
               toast.error('Could not fully restore previous layout')
@@ -250,8 +257,8 @@ async function applyPlan() {
 
           <div v-else-if="plan && (plan.sections?.length ?? 0) > 0" class="space-y-2.5">
             <div
-              v-for="sec in plan.sections ?? []"
-              :key="sec.title"
+              v-for="(sec, idx) in plan.sections ?? []"
+              :key="sec.existing_id || `${idx}-${sec.title}`"
               class="rounded-xl bg-[var(--bg-subtle)] p-3.5"
             >
               <div class="flex items-center justify-between gap-2">

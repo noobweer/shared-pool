@@ -16,6 +16,10 @@
       "48": "icons/icon-48.png"
     }
   },
+  "options_ui": {
+    "page": "popup/popup.html",
+    "open_in_tab": false
+  },
   "background": {
     "service_worker": "service-worker.js",
     "scripts": ["service-worker.js"],
@@ -26,7 +30,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "shared-pool-ext@personal.vault",
-      "strict_min_version": "128.0",
+      "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": ["none"]
       }

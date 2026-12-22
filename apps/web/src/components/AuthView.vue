@@ -190,11 +190,12 @@ function toggleMode() {
             </label>
             <input
               id="auth-invite"
-              v-model="inviteCode"
+              v-model.trim="inviteCode"
               name="invite_code"
               type="text"
               required
               minlength="4"
+              pattern="\S+"
               autocomplete="off"
               spellcheck="false"
               enterkeyhint="next"

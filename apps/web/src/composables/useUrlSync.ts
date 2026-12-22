@@ -1,5 +1,5 @@
 import type { Space } from '@shared-pool/api-client'
-import { type Ref, watch } from 'vue'
+import { type Ref, onBeforeUnmount, watch } from 'vue'
 import type { ItemKindFilter, ViewMode } from '@/stores/app'
 
 interface UrlSyncStore {
@@ -10,6 +10,7 @@ interface UrlSyncStore {
   searchQuery: string
   selectSpace: (id: string) => void
   setViewMode: (mode: ViewMode) => void
+  openItem?: (ref: string) => void
 }
 
 const VALID_KINDS = new Set<ItemKindFilter>([
@@ -25,38 +26,51 @@ const VALID_KINDS = new Set<ItemKindFilter>([
 /**
  * Lightweight History API synchronization without vue-router.
  * Keeps `space`, `view`, `kind`, `tag`, and `q` reflected in the URL while preserving `?invite=`.
+ * Uses `pushState` for space/view navigation and `replaceState` for filter refinements.
  */
 export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: Ref<boolean>) {
+  let applyingFromUrl = false
+
   function applyFromUrl() {
     if (typeof window === 'undefined') return
-    const params = new URLSearchParams(window.location.search)
-    const spaceParam = params.get('space')
-    if (spaceParam) {
-      if (spaceParam === 'all') {
-        store.selectSpace('all')
-      } else {
-        const match = spaces.value.find((s) => s.id === spaceParam || s.short_id === spaceParam)
-        if (match) {
-          store.selectSpace(match.id)
+    applyingFromUrl = true
+    try {
+      const params = new URLSearchParams(window.location.search)
+      const spaceParam = params.get('space')
+      if (spaceParam) {
+        if (spaceParam === 'all') {
+          store.selectSpace('all')
+        } else {
+          const match = spaces.value.find((s) => s.id === spaceParam || s.short_id === spaceParam)
+          if (match) {
+            store.selectSpace(match.id)
+          }
         }
+      } else {
+        store.selectSpace('all')
       }
+      const viewParam = params.get('view')
+      if (viewParam === 'canvas' || viewParam === 'list') {
+        store.setViewMode(viewParam)
+      } else {
+        store.setViewMode('list')
+      }
+      const kindParam = params.get('kind') as ItemKindFilter | null
+      store.activeKind = kindParam && VALID_KINDS.has(kindParam) ? kindParam : 'all'
+      store.activeTag = params.get('tag') || null
+      store.searchQuery = params.get('q') || ''
+
+      const itemParam = params.get('item')?.trim()
+      if (itemParam && store.openItem) {
+        store.openItem(itemParam.replace(/^pool:/i, ''))
+      }
+    } finally {
+      applyingFromUrl = false
     }
-    const viewParam = params.get('view')
-    if (viewParam === 'canvas' || viewParam === 'list') {
-      store.setViewMode(viewParam)
-    }
-    const kindParam = params.get('kind') as ItemKindFilter | null
-    if (kindParam && VALID_KINDS.has(kindParam)) {
-      store.activeKind = kindParam
-    }
-    const tagParam = params.get('tag')
-    if (tagParam) store.activeTag = tagParam
-    const qParam = params.get('q')
-    if (qParam) store.searchQuery = qParam
   }
 
-  function syncToUrl() {
-    if (typeof window === 'undefined' || !enabled.value) return
+  function syncToUrl(push = false) {
+    if (typeof window === 'undefined' || !enabled.value || applyingFromUrl) return
     const params = new URLSearchParams(window.location.search)
     if (store.activeSpaceId && store.activeSpaceId !== 'all') {
       const sp = spaces.value.find((s) => s.id === store.activeSpaceId)
@@ -79,11 +93,27 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
     const next = params.toString()
     const url = `${window.location.pathname}${next ? `?${next}` : ''}${window.location.hash}`
     if (url !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
-      window.history.replaceState(window.history.state, '', url)
+      if (push) {
+        window.history.pushState(window.history.state, '', url)
+      } else {
+        window.history.replaceState(window.history.state, '', url)
+      }
     }
   }
 
   let initialUrlApplied = false
+
+  function onPopState() {
+    if (!enabled.value || spaces.value.length === 0) return
+    applyFromUrl()
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('popstate', onPopState)
+    onBeforeUnmount(() => {
+      window.removeEventListener('popstate', onPopState)
+    })
+  }
 
   watch(
     () => [enabled.value, spaces.value.length] as const,
@@ -100,14 +130,13 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
   )
 
   watch(
-    () => [
-      store.activeSpaceId,
-      store.viewMode,
-      store.activeKind,
-      store.activeTag,
-      store.searchQuery,
-    ],
-    () => syncToUrl(),
+    () => [store.activeSpaceId, store.viewMode] as const,
+    () => syncToUrl(true),
+  )
+
+  watch(
+    () => [store.activeKind, store.activeTag, store.searchQuery] as const,
+    () => syncToUrl(false),
   )
 
   return { applyFromUrl, syncToUrl }

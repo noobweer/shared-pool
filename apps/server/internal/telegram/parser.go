@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/textutil"
 )
 
 var (
@@ -231,9 +232,5 @@ func stripMatchedSpaceToken(note, matchedToken string) string {
 }
 
 func truncateRunes(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return s
-	}
-	return string(r[:maxLen]) + "…"
+	return textutil.TruncateEllipsis(s, maxLen)
 }

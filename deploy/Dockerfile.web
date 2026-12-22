@@ -1,5 +1,5 @@
 # Stage 1: Build Vue 3 SPA
-FROM oven/bun:1-alpine AS web-builder
+FROM oven/bun:1.5.0-alpine AS web-builder
 RUN apk add --no-cache nodejs
 WORKDIR /repo
 
@@ -16,7 +16,7 @@ COPY packages/api-client packages/api-client
 RUN bun --cwd apps/web build
 
 # Stage 2: Minimal non-root Caddy static + reverse-proxy runtime (behind global Traefik)
-FROM caddy:2-alpine
+FROM caddy:2.11.9-alpine
 RUN adduser -D -u 10001 app \
  && mkdir -p /data/caddy /config/caddy /srv \
  && chown -R app:app /data/caddy /config/caddy /srv

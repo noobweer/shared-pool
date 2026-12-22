@@ -166,6 +166,11 @@ func (s *Service) UpdateSpace(ctx context.Context, in UpdateSpaceInput) (db.Upda
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			if _, readErr := s.Queries.GetSpaceReadable(ctx, db.GetSpaceReadableParams{ID: in.SpaceID, UserID: in.UserID}); readErr == nil {
+				return db.UpdateSpaceRow{}, ErrForbidden
+			} else if !errors.Is(readErr, pgx.ErrNoRows) {
+				return db.UpdateSpaceRow{}, readErr
+			}
 			return db.UpdateSpaceRow{}, ErrNotFound
 		}
 		return db.UpdateSpaceRow{}, err

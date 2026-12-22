@@ -6,6 +6,7 @@ import BrandLogo from '@/components/ui/BrandLogo.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useTheme } from '@/composables/useTheme'
+import { SEARCH_SHORTCUT } from '@/lib/shortcuts'
 import { useAppStore } from '@/stores/app'
 import SolarAddCircleLinear from '~icons/solar/add-circle-linear'
 import SolarAltArrowDownLinear from '~icons/solar/alt-arrow-down-linear'
@@ -238,7 +239,7 @@ const spaceLabel = computed(() => {
       >
         <SolarMagniferLinear aria-hidden="true" class="size-4" />
         <span>Search</span>
-        <kbd class="sp-kbd">⌘K</kbd>
+        <kbd class="sp-kbd">{{ SEARCH_SHORTCUT }}</kbd>
       </button>
     </div>
 
@@ -257,7 +258,7 @@ const spaceLabel = computed(() => {
 
       <IconButton
         label="Search"
-        shortcut="⌘K"
+        :shortcut="SEARCH_SHORTCUT"
         class="rounded-full md:hidden"
         @click="app.commandOpen = true"
       >
