@@ -1705,6 +1705,9 @@
             "readOnly": true,
             "type": "string"
           },
+          "duplicate": {
+            "type": "boolean"
+          },
           "item": {
             "$ref": "#/components/schemas/ItemDTO"
           }
@@ -2573,6 +2576,9 @@
                 "file": {
                   "contentType": "image/*"
                 },
+                "force": {
+                  "contentType": "text/plain"
+                },
                 "space_id": {
                   "contentType": "text/plain"
                 },
@@ -2592,6 +2598,10 @@
                     "contentEncoding": "binary",
                     "contentMediaType": "application/octet-stream",
                     "format": "binary",
+                    "type": "string"
+                  },
+                  "force": {
+                    "maxLength": 8,
                     "type": "string"
                   },
                   "space_id": {

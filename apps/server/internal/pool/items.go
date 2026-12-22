@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/extract"
+	"github.com/shared-pool/server/internal/media"
 	"github.com/shared-pool/server/internal/shortid"
 )
 
@@ -319,7 +321,38 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 	}
 
 	sid := shortid.New(6)
-	stored, err := s.Media.SaveImage(shortid.New(16), in.Body)
+	bodyReader := in.Body
+	if !in.Force {
+		if in.Body == nil {
+			return nil, fmt.Errorf("%w: empty image body", ErrInvalidInput)
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(in.Body, media.MaxRawBytes+1))
+		if rErr != nil {
+			return nil, fmt.Errorf("%w: read image: %v", ErrInvalidInput, rErr)
+		}
+		if len(raw) > media.MaxRawBytes {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, media.ErrImageTooLarge)
+		}
+		sha := media.HashBytes(raw)
+		existing, err := s.Queries.FindDuplicateByMediaSHA256(ctx, db.FindDuplicateByMediaSHA256Params{
+			UserID:      in.UserID,
+			MediaSha256: sha,
+		})
+		if err == nil {
+			return &IngestResult{
+				Item:         existing.Item,
+				SpaceName:    existing.SpaceName,
+				SpaceShortID: existing.SpaceShortID,
+				Duplicate:    true,
+			}, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("check media sha256 duplicate: %w", err)
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+
+	stored, err := s.Media.SaveImage(shortid.New(16), bodyReader)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid image: %v", ErrInvalidInput, err)
 	}
