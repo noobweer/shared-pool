@@ -210,11 +210,15 @@ export function useCanvasDrag(opts: UseCanvasDragOptions) {
     const origChildren = childItems.map((it) => ({ id: it.id, rect: { ...getItemRect(it) } }))
 
     let moved = false
+    const originSpaceId = opts.spaceId.value
+    const targetEl = e.currentTarget as HTMLElement
+    safeSetPointerCapture(targetEl, pointerId)
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onCancel)
       if (activeDragCleanup === cleanup) activeDragCleanup = null
+      safeReleasePointerCapture(targetEl, pointerId)
     }
     const rollback = () => {
       delete sectionPosOverrides[sec.id]
@@ -222,7 +226,7 @@ export function useCanvasDrag(opts: UseCanvasDragOptions) {
     }
 
     const onMove = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return
+      if (ev.pointerId !== pointerId || opts.touchCount() >= 2) return
       const dx = (ev.clientX - startX) / opts.zoom.value
       const dy = (ev.clientY - startY) / opts.zoom.value
       if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return
@@ -274,6 +278,7 @@ export function useCanvasDrag(opts: UseCanvasDragOptions) {
             }),
           },
         })
+        if (opts.spaceId.value !== originSpaceId) return
         if (error) {
           rollback()
           toast.error('Failed to save section position')
@@ -281,8 +286,10 @@ export function useCanvasDrag(opts: UseCanvasDragOptions) {
         }
         opts.onRefresh()
       } catch {
-        rollback()
-        toast.error('Failed to save section position')
+        if (opts.spaceId.value === originSpaceId) {
+          rollback()
+          toast.error('Failed to save section position')
+        }
       } finally {
         inFlightSaves.value--
       }

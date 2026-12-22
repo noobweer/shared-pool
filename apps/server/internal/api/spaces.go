@@ -118,10 +118,16 @@ func (s *Server) registerSpaces(api huma.API) {
 			SortOrder:  input.Body.SortOrder,
 		})
 		if err != nil {
-			if errors.Is(err, pool.ErrNotFound) {
+			switch {
+			case errors.Is(err, pool.ErrInvalidInput):
+				return nil, huma.Error400BadRequest(err.Error())
+			case errors.Is(err, pool.ErrForbidden):
+				return nil, huma.Error403Forbidden("only space owner can update this space")
+			case errors.Is(err, pool.ErrNotFound):
 				return nil, huma.Error404NotFound("space not found")
+			default:
+				return nil, internalErr("update space", err)
 			}
-			return nil, internalErr("update space", err)
 		}
 		out := &SpaceOutput{}
 		out.Body.Space = SpaceDTO{

@@ -394,6 +394,63 @@ func (q *Queries) GetItemWritableByUser(ctx context.Context, arg GetItemWritable
 	return i, err
 }
 
+const getItemWritableForUpdate = `-- name: GetItemWritableForUpdate :one
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, s.name AS space_name, s.short_id AS space_short_id
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE i.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor')
+FOR UPDATE OF i
+`
+
+type GetItemWritableForUpdateParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+type GetItemWritableForUpdateRow struct {
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
+}
+
+func (q *Queries) GetItemWritableForUpdate(ctx context.Context, arg GetItemWritableForUpdateParams) (GetItemWritableForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getItemWritableForUpdate, arg.ID, arg.UserID)
+	var i GetItemWritableForUpdateRow
+	err := row.Scan(
+		&i.Item.ID,
+		&i.Item.ShortID,
+		&i.Item.SpaceID,
+		&i.Item.SectionID,
+		&i.Item.CreatedBy,
+		&i.Item.Kind,
+		&i.Item.Url,
+		&i.Item.CanonicalUrl,
+		&i.Item.Domain,
+		&i.Item.Title,
+		&i.Item.AiSummary,
+		&i.Item.UserNote,
+		&i.Item.UserNoteEn,
+		&i.Item.Tags,
+		&i.Item.MediaPath,
+		&i.Item.ThumbPath,
+		&i.Item.MediaWidth,
+		&i.Item.MediaHeight,
+		&i.Item.CanvasPlaced,
+		&i.Item.CanvasX,
+		&i.Item.CanvasY,
+		&i.Item.CanvasW,
+		&i.Item.EnrichmentStatus,
+		&i.Item.RawMeta,
+		&i.Item.SearchVector,
+		&i.Item.CreatedAt,
+		&i.Item.UpdatedAt,
+		&i.SpaceName,
+		&i.SpaceShortID,
+	)
+	return i, err
+}
+
 const getSpaceByNameOrShortIDForUser = `-- name: GetSpaceByNameOrShortIDForUser :one
 SELECT s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at
 FROM spaces s

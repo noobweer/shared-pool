@@ -451,6 +451,17 @@ func (q *Queries) ListInvitesByCreator(ctx context.Context, createdBy uuid.UUID)
 	return items, nil
 }
 
+const lockUserForUpdate = `-- name: LockUserForUpdate :one
+SELECT id FROM users WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockUserForUpdate(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockUserForUpdate, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const lockValidInvite = `-- name: LockValidInvite :one
 SELECT code FROM invites
 WHERE code = $1 AND used_by IS NULL AND expires_at > NOW()

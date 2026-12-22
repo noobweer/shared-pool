@@ -223,7 +223,17 @@ func (s *Service) CreateAPIToken(ctx context.Context, userID uuid.UUID, name str
 	if cleanName == "" {
 		return nil, fmt.Errorf("%w: token name cannot be empty", ErrInvalidInput)
 	}
-	count, err := s.queries.CountAPITokens(ctx, userID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+
+	if _, err := q.LockUserForUpdate(ctx, userID); err != nil {
+		return nil, err
+	}
+	count, err := q.CountAPITokens(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,13 +244,16 @@ func (s *Service) CreateAPIToken(ctx context.Context, userID uuid.UUID, name str
 	if err != nil {
 		return nil, fmt.Errorf("generate token: %w", err)
 	}
-	row, err := s.queries.CreateAPIToken(ctx, db.CreateAPITokenParams{
+	row, err := q.CreateAPIToken(ctx, db.CreateAPITokenParams{
 		UserID:    userID,
 		Name:      cleanName,
 		TokenHash: hash,
 		Prefix:    prefix,
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &CreatedTokenResult{Token: row, RawToken: raw}, nil
@@ -271,18 +284,35 @@ func (s *Service) CreateInvite(ctx context.Context, user *db.User) (db.Invite, e
 	if user.Role != "owner" {
 		return db.Invite{}, ErrForbidden
 	}
-	active, err := s.queries.CountActiveInvitesByCreator(ctx, user.ID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return db.Invite{}, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.queries.WithTx(tx)
+
+	if _, err := q.LockUserForUpdate(ctx, user.ID); err != nil {
+		return db.Invite{}, err
+	}
+	active, err := q.CountActiveInvitesByCreator(ctx, user.ID)
 	if err != nil {
 		return db.Invite{}, err
 	}
 	if active >= maxActiveInvitesOwner {
 		return db.Invite{}, fmt.Errorf("%w: maximum number of active invites (%d) reached", ErrInvalidInput, maxActiveInvitesOwner)
 	}
-	return s.queries.CreateInvite(ctx, db.CreateInviteParams{
+	inv, err := q.CreateInvite(ctx, db.CreateInviteParams{
 		Code:      shortid.New(10),
 		CreatedBy: user.ID,
 		ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
 	})
+	if err != nil {
+		return db.Invite{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return db.Invite{}, err
+	}
+	return inv, nil
 }
 
 func (s *Service) DeleteInvite(ctx context.Context, user *db.User, code string) error {
@@ -324,8 +354,12 @@ func (s *Service) LinkTelegramByToken(ctx context.Context, rawToken string, tgID
 		return db.User{}, err
 	}
 	if affected == 0 {
-		if u.TelegramUserID != nil && *u.TelegramUserID == tgID {
-			return u, nil
+		fresh, fErr := s.queries.GetUserByID(ctx, u.ID)
+		if fErr != nil {
+			return db.User{}, fErr
+		}
+		if fresh.TelegramUserID != nil && *fresh.TelegramUserID == tgID {
+			return fresh, nil
 		}
 		return db.User{}, ErrTelegramAlreadyUsed
 	}

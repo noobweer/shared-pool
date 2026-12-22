@@ -68,6 +68,7 @@ services:
     environment:
       API_UPSTREAM: ${API_UPSTREAM:-server:8080}
       CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-'self'}
+      HSTS_HEADER: ${HSTS_HEADER:-max-age=31536000}
     networks:
       - internal
       - traefik-net

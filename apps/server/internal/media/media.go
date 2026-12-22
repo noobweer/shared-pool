@@ -122,9 +122,10 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 	if format == "" {
 		format = decodedFormat
 	}
+	fullImg := resizeToMax(img, MaxFullDim)
 	if strings.EqualFold(format, "jpeg") {
 		if orient := parseJPEGOrientation(raw); orient > 1 {
-			img = applyOrientation(img, orient)
+			fullImg = applyOrientation(fullImg, orient)
 		}
 	}
 
@@ -135,7 +136,6 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 		return nil, fmt.Errorf("create media subdir: %w", err)
 	}
 
-	fullImg := resizeToMax(img, MaxFullDim)
 	thumbImg := resizeToMax(fullImg, MaxThumbDim)
 	alpha := hasTransparency(fullImg)
 	preferWebP := strings.EqualFold(format, "png") || strings.EqualFold(format, "gif") || alpha

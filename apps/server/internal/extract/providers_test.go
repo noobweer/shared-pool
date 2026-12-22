@@ -4,8 +4,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-
-	"golang.org/x/net/html"
 )
 
 func TestParseYouTubeVideoIDAndXStatus(t *testing.T) {
@@ -59,11 +57,7 @@ func TestIsPinterestDomainAndSafeImageReferer(t *testing.T) {
 
 func TestParseHTMLMetadataStopsAtBody(t *testing.T) {
 	markup := `<html><head><title>Head Title</title><meta property="og:image" content="https://cdn.example/og.jpg"></head><body><title>Injected Body Title</title><meta property="og:title" content="Body OG"></body></html>`
-	doc, err := html.Parse(strings.NewReader(markup))
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta := parseHTMLMetadata(doc)
+	meta := parseHTMLMetadata(strings.NewReader(markup))
 	if meta.pageTitle != "Head Title" {
 		t.Fatalf("meta.pageTitle = %q, want %q", meta.pageTitle, "Head Title")
 	}

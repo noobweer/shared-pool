@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/shared-pool/server/internal/textutil"
 	"golang.org/x/net/html"
 )
 
@@ -140,11 +141,7 @@ func (e *Extractor) extractX(ctx context.Context, res *Result) error {
 			} `json:"tweet"`
 		}
 		if err := e.fetchJSON(ctx, apiURL, &payload); err == nil && payload.Tweet.Text != "" {
-			title := payload.Tweet.Text
-			if len([]rune(title)) > 140 {
-				title = string([]rune(title)[:140]) + "…"
-			}
-			res.Title = title
+			res.Title = textutil.TruncateEllipsis(payload.Tweet.Text, 140)
 			res.Summary = payload.Tweet.Text
 			res.RawMeta["author"] = payload.Tweet.Author.ScreenName
 			res.RawMeta["author_name"] = payload.Tweet.Author.Name
@@ -211,12 +208,7 @@ func (e *Extractor) extractWeb(ctx context.Context, res *Result) error {
 		return nil
 	}
 
-	doc, err := html.Parse(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return err
-	}
-
-	meta := parseHTMLMetadata(doc)
+	meta := parseHTMLMetadata(io.LimitReader(resp.Body, 512<<10))
 	if meta.ogTitle != "" {
 		res.Title = meta.ogTitle
 	} else if meta.pageTitle != "" && (res.Title == "" || res.Title == res.Domain) {
@@ -250,29 +242,41 @@ type htmlMeta struct {
 	pageTitle, ogTitle, ogDesc, metaDesc, ogImage, twImage string
 }
 
-func parseHTMLMetadata(doc *html.Node) htmlMeta {
+func parseHTMLMetadata(r io.Reader) htmlMeta {
 	var m htmlMeta
-	var walk func(*html.Node) bool
-	walk = func(n *html.Node) bool {
-		if n.Type == html.ElementNode {
-			if n.Data == "body" {
-				return false
+	z := html.NewTokenizer(r)
+	inTitle := false
+	for {
+		tt := z.Next()
+		switch tt {
+		case html.ErrorToken:
+			return m
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tn, hasAttr := z.TagName()
+			tag := strings.ToLower(string(tn))
+			if tag == "body" {
+				return m
 			}
-			switch n.Data {
-			case "title":
-				if m.pageTitle == "" && n.FirstChild != nil {
-					m.pageTitle = strings.TrimSpace(n.FirstChild.Data)
-				}
-			case "meta":
+			if tag == "title" && tt == html.StartTagToken {
+				inTitle = true
+				continue
+			}
+			if tag == "meta" && hasAttr {
 				var prop, name, content string
-				for _, a := range n.Attr {
-					switch strings.ToLower(a.Key) {
+				for {
+					k, v, more := z.TagAttr()
+					key := strings.ToLower(string(k))
+					val := string(v)
+					switch key {
 					case "property":
-						prop = strings.ToLower(strings.TrimSpace(a.Val))
+						prop = strings.ToLower(strings.TrimSpace(val))
 					case "name":
-						name = strings.ToLower(strings.TrimSpace(a.Val))
+						name = strings.ToLower(strings.TrimSpace(val))
 					case "content":
-						content = strings.TrimSpace(a.Val)
+						content = strings.TrimSpace(val)
+					}
+					if !more {
+						break
 					}
 				}
 				if content != "" {
@@ -302,14 +306,18 @@ func parseHTMLMetadata(doc *html.Node) htmlMeta {
 					}
 				}
 			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if !walk(c) {
-				return false
+		case html.TextToken:
+			if inTitle && m.pageTitle == "" {
+				m.pageTitle = strings.TrimSpace(string(z.Text()))
+			}
+		case html.EndTagToken:
+			tn, _ := z.TagName()
+			tag := strings.ToLower(string(tn))
+			if tag == "title" {
+				inTitle = false
+			} else if tag == "head" {
+				return m
 			}
 		}
-		return true
 	}
-	walk(doc)
-	return m
 }

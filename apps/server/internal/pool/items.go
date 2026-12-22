@@ -401,14 +401,6 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 }
 
 func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemRecord, error) {
-	existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: in.ItemID, UserID: in.UserID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, err
-	}
-
 	titlePtr := in.Title
 	if titlePtr != nil {
 		trimmed := strings.TrimSpace(*titlePtr)
@@ -417,6 +409,22 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 		}
 		titlePtr = &trimmed
 	}
+
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	q := s.Queries.WithTx(tx)
+
+	existing, err := q.GetItemWritableForUpdate(ctx, db.GetItemWritableForUpdateParams{ID: in.ItemID, UserID: in.UserID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
 	params := db.UpdateItemParams{
 		ID:              existing.Item.ID,
 		ExpectedSpaceID: existing.Item.SpaceID,
@@ -430,7 +438,7 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 	spaceName := existing.SpaceName
 	spaceShortID := existing.SpaceShortID
 	if in.SpaceID != nil {
-		sp, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: *in.SpaceID, UserID: in.UserID})
+		sp, err := q.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: *in.SpaceID, UserID: in.UserID})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, fmt.Errorf("%w: target space not found or read-only", ErrNotFound)
@@ -445,11 +453,14 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 		params.Tags = NormalizeTags(in.Tags)
 	}
 
-	updated, err := s.Queries.UpdateItem(ctx, params)
+	updated, err := q.UpdateItem(ctx, params)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 

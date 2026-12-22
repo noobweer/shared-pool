@@ -8,7 +8,7 @@ COPY apps/server ./
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/shared-pool ./cmd/server
 
 # Stage 2: Minimal non-root runtime
-FROM alpine:3.21
+FROM alpine:3.21.10
 RUN apk add --no-cache ca-certificates tzdata \
  && adduser -D -u 10001 app \
  && mkdir -p /data/media \

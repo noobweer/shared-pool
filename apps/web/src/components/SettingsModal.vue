@@ -597,7 +597,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
   <!-- Safe confirmation before revoking an active API token -->
   <AlertDialogRoot
     :open="tokenToRevoke !== null"
-    @update:open="(v) => !v && (tokenToRevoke = null)"
+    @update:open="(v) => !v && !revoking && (tokenToRevoke = null)"
   >
     <AlertDialogPortal>
       <AlertDialogOverlay
@@ -605,6 +605,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
       />
       <AlertDialogContent
         class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
+        @escape-key-down="revoking && $event.preventDefault()"
       >
         <AlertDialogTitle class="text-[16px] font-semibold text-balance">
           Revoke "{{ tokenToRevoke?.name }}"?

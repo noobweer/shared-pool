@@ -6,6 +6,7 @@ import {
   isLocalHostUrl,
   isPlainHttpUrl,
   originPattern,
+  saveItemURL,
 } from '../shared.js'
 
 const loadingView = document.getElementById('loading-view')
@@ -38,6 +39,7 @@ let lastRefTag = ''
 let copyTimer = null
 let isConfigured = false
 let isSaving = false
+let prevDefaultSpaceId = ''
 
 function showView(name) {
   loadingView.hidden = name !== 'loading'
@@ -79,6 +81,7 @@ async function loadSpaces(cfg, { persistFallback = true } = {}) {
     }
   }
   if (resolvedSpaceId) spaceSelect.value = resolvedSpaceId
+  prevDefaultSpaceId = resolvedSpaceId
   return resolvedSpaceId
 }
 
@@ -231,9 +234,12 @@ settingsForm.addEventListener('submit', async (e) => {
 })
 
 spaceSelect.addEventListener('change', async () => {
+  const nextId = spaceSelect.value
   try {
-    await chrome.storage.local.set({ defaultSpaceId: spaceSelect.value })
+    await chrome.storage.local.set({ defaultSpaceId: nextId })
+    prevDefaultSpaceId = nextId
   } catch (err) {
+    spaceSelect.value = prevDefaultSpaceId
     setResult(`Could not save default space: ${err?.message || err}`, { isError: true })
   }
 })
@@ -268,29 +274,18 @@ async function submitCapture(force = false) {
       .map((t) => t.trim().toLowerCase().replace(/^#/, ''))
       .filter(Boolean)
 
-    const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/items`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiToken}`,
-      },
-      body: JSON.stringify({
-        url: currentTabUrl,
-        space_id: spaceSelect.value || undefined,
-        user_note: noteInput.value.trim(),
-        tags,
-        force,
-      }),
+    const result = await saveItemURL(cfg, {
+      url: currentTabUrl,
+      spaceId: spaceSelect.value || '',
+      note: noteInput.value.trim(),
+      tags,
+      force,
     })
-    const data = await res.json().catch(() => null)
-    if (!res.ok) {
-      setResult(data?.detail || `Save failed (HTTP ${res.status})`, { isError: true })
+    if (!result.ok) {
+      setResult(result.error, { isError: true })
       return
     }
-    if (!data?.item) {
-      setResult('Unexpected server response', { isError: true })
-      return
-    }
+    const { data } = result
 
     if (data.duplicate) {
       setResult(`Already in ${data.item.space_name || 'pool'}`, {

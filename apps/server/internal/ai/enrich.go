@@ -239,7 +239,16 @@ func (s *Service) markBatchFailed(ctx context.Context, items []db.Item) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	notifiedSpaces := make(map[uuid.UUID]uuid.UUID, len(items))
+	requeued := false
 	for _, it := range items {
+		if s.consumeRetryOnce(it.ID) {
+			if err := s.queries.ResetItemEnrichment(cleanupCtx, it.ID); err != nil {
+				slog.Warn("requeue item enrichment failed", "item_id", it.ID, "err", err)
+				continue
+			}
+			requeued = true
+			continue
+		}
 		if err := s.queries.MergeItemEnrichment(cleanupCtx, db.MergeItemEnrichmentParams{
 			ID:               it.ID,
 			Title:            "",
@@ -252,6 +261,9 @@ func (s *Service) markBatchFailed(ctx context.Context, items []db.Item) {
 			continue
 		}
 		notifiedSpaces[it.SpaceID] = it.CreatedBy
+	}
+	if requeued {
+		s.Wake()
 	}
 	for spaceID, ownerID := range notifiedSpaces {
 		events.PublishToSpace(cleanupCtx, s.queries, s.events, spaceID, ownerID, events.Event{
@@ -290,12 +302,22 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 			slog.Warn("merge item enrichment failed", "item_id", orig.ID, "err", err)
 			continue
 		}
+		s.clearRetryCount(orig.ID)
 		handled[r.ID] = true
 		notifiedSpaces[orig.SpaceID] = orig.CreatedBy
 	}
 
+	requeued := false
 	for _, it := range items {
 		if !handled[it.ID.String()] {
+			if s.consumeRetryOnce(it.ID) {
+				if err := s.queries.ResetItemEnrichment(writeCtx, it.ID); err != nil {
+					slog.Warn("requeue unhandled enrichment item failed", "item_id", it.ID, "err", err)
+					continue
+				}
+				requeued = true
+				continue
+			}
 			if err := s.queries.MergeItemEnrichment(writeCtx, db.MergeItemEnrichmentParams{
 				ID:               it.ID,
 				Title:            "",
@@ -309,6 +331,9 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 			}
 			notifiedSpaces[it.SpaceID] = it.CreatedBy
 		}
+	}
+	if requeued {
+		s.Wake()
 	}
 
 	for spaceID, ownerID := range notifiedSpaces {

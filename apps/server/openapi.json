@@ -231,6 +231,7 @@
             "items": {
               "$ref": "#/components/schemas/ProposedItemPlacement"
             },
+            "maxItems": 200,
             "type": [
               "array",
               "null"
@@ -240,6 +241,7 @@
             "items": {
               "$ref": "#/components/schemas/ProposedSection"
             },
+            "maxItems": 50,
             "type": [
               "array",
               "null"

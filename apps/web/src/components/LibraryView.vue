@@ -2,6 +2,7 @@
 import type { Item, Space, TagCount } from '@shared-pool/api-client'
 import FilterBar from '@/components/FilterBar.vue'
 import ItemCard from '@/components/ItemCard.vue'
+import { PASTE_SHORTCUT } from '@/lib/shortcuts'
 import SolarAddCircleLinear from '~icons/solar/add-circle-linear'
 import SolarGalleryAddLinear from '~icons/solar/gallery-add-linear'
 import SolarStarsMinimalisticLinear from '~icons/solar/stars-minimalistic-linear'
@@ -138,8 +139,8 @@ const emit = defineEmits<{
       </div>
       <h2 class="text-[14px] font-semibold text-balance">Nothing in this view yet</h2>
       <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)] text-pretty">
-        Paste any link or screenshot anywhere with <kbd class="sp-kbd">Ctrl+V</kbd>, drag an image
-        in, or add your first reference.
+        Paste any link or screenshot anywhere with <kbd class="sp-kbd">{{ PASTE_SHORTCUT }}</kbd>,
+        drag an image in, or add your first reference.
       </p>
       <button
         type="button"

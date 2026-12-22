@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	db "github.com/shared-pool/server/internal/db/sqlc"
+	"github.com/shared-pool/server/internal/textutil"
 )
 
 const (
@@ -108,12 +109,7 @@ func tokenizeWords(s string) map[string]bool {
 }
 
 func truncateRunes(s string, maxLen int) string {
-	s = strings.TrimSpace(s)
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	return strings.TrimSpace(string(runes[:maxLen]))
+	return textutil.TruncateRunes(s, maxLen)
 }
 
 var genericFillerTags = map[string]bool{
