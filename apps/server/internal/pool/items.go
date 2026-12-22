@@ -158,11 +158,12 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 	}
 
 	sid := shortid.New(6)
+	mediaKey := shortid.New(16)
 	var mediaPath, thumbPath string
 	var mediaW, mediaH int32
 	if extracted.ImageURL != "" {
 		if rc, err := s.Extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL); err == nil {
-			if stored, err := s.Media.SaveImage(sid, rc); err == nil {
+			if stored, err := s.Media.SaveImage(mediaKey, rc); err == nil {
 				mediaPath = stored.MediaPath
 				thumbPath = stored.ThumbPath
 				mediaW = int32(stored.Width)
@@ -253,7 +254,7 @@ func createItemWithRetry(ctx context.Context, q *db.Queries, params db.CreateIte
 // triggers background AI enrichment, and emits SSE.
 func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*IngestResult, error) {
 	sid := shortid.New(6)
-	stored, err := s.Media.SaveImage(sid, in.Body)
+	stored, err := s.Media.SaveImage(shortid.New(16), in.Body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid image: %v", ErrInvalidInput, err)
 	}

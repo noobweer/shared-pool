@@ -177,8 +177,12 @@ func (b *Bot) handlePhotoSave(
 		return
 	}
 
-	card := formatSavedCard("Saved to", res.SpaceName, res.Item.ShortID, res.Item.Title, "")
-	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID), true)
+	label := "Saved to"
+	if res.Duplicate {
+		label = "Already in"
+	}
+	card := formatSavedCard(label, res.SpaceName, res.Item.ShortID, res.Item.Title, "")
+	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID), !res.Duplicate)
 	b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
 }
 

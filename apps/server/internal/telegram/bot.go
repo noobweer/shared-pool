@@ -84,7 +84,11 @@ func (b *Bot) sanitizeErr(err error) string {
 	if b.token == "" {
 		return err.Error()
 	}
-	return strings.ReplaceAll(err.Error(), b.token, "<redacted>")
+	msg := strings.ReplaceAll(err.Error(), b.token, "<redacted>")
+	if escaped := url.QueryEscape(b.token); escaped != b.token {
+		msg = strings.ReplaceAll(msg, escaped, "<redacted>")
+	}
+	return msg
 }
 
 // Start runs long-polling with dedicated fast (callbacks & commands) and ingest (media/URL)
@@ -121,6 +125,7 @@ func (b *Bot) Start(ctx context.Context) {
 	}
 	spawnWorkers(fastWorkerCount, fastJobs)
 	spawnWorkers(ingestWorkerCount, ingestJobs)
+	busySem := make(chan struct{}, 8)
 
 	var offset int64
 loop:
@@ -179,11 +184,19 @@ loop:
 				default:
 					slog.Warn("telegram ingest queue full", "update_id", u.UpdateID)
 					if u.Message.Chat.Type == "private" {
-						go func(chatID, msgID int64) {
-							replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-							defer cancel()
-							b.sendHTML(replyCtx, chatID, msgID, "Queue is busy right now — please resend in a moment.", nil)
-						}(u.Message.Chat.ID, u.Message.MessageID)
+						select {
+						case busySem <- struct{}{}:
+							wg.Add(1)
+							go func(chatID, msgID int64) {
+								defer wg.Done()
+								defer func() { <-busySem }()
+								replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+								defer cancel()
+								b.sendHTML(replyCtx, chatID, msgID, "Queue is busy right now — please resend in a moment.", nil)
+							}(u.Message.Chat.ID, u.Message.MessageID)
+						default:
+							// Saturated; skip extra busy notification goroutines under flood.
+						}
 					}
 				}
 			}

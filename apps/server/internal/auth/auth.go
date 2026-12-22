@@ -129,8 +129,7 @@ func VerifyPassword(password, encoded string) bool {
 		if len(parts) != 6 {
 			return false
 		}
-		var ver int
-		if _, err = fmt.Sscanf(parts[2], "v=%d", &ver); err != nil || ver != argon2.Version {
+		if parts[2] != fmt.Sprintf("v=%d", argon2.Version) {
 			return false
 		}
 		m, t, p, err = parseArgonParams(parts[3])
