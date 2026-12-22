@@ -5,11 +5,7 @@ import { deflateRawSync } from 'node:zlib'
 const EXT_DIR = resolve(import.meta.dirname)
 const DIST_DIR = join(EXT_DIR, 'dist')
 
-const INCLUDE_FILES = [
-  'service-worker.js',
-  'icons',
-  'popup',
-]
+const INCLUDE_FILES = ['service-worker.js', 'shared.js', 'icons', 'popup']
 
 // Standard IEEE 802.3 CRC32 table for valid cross-platform ZIP archives.
 const crcTable = new Uint32Array(256)
@@ -45,7 +41,7 @@ function createZip(entries) {
     local.writeUInt16LE(0x0800, 6) // UTF-8 flag
     local.writeUInt16LE(8, 8) // deflate
     local.writeUInt16LE(0, 10)
-    local.writeUInt16LE(0, 12)
+    local.writeUInt16LE(0x0021, 12) // DOS date 1980-01-01
     local.writeUInt32LE(crc, 14)
     local.writeUInt32LE(compressed.length, 18)
     local.writeUInt32LE(data.length, 22)
@@ -61,7 +57,7 @@ function createZip(entries) {
     central.writeUInt16LE(0x0800, 8)
     central.writeUInt16LE(8, 10)
     central.writeUInt16LE(0, 12)
-    central.writeUInt16LE(0, 14)
+    central.writeUInt16LE(0x0021, 14) // DOS date 1980-01-01
     central.writeUInt32LE(crc, 16)
     central.writeUInt32LE(compressed.length, 20)
     central.writeUInt32LE(data.length, 24)
@@ -91,11 +87,14 @@ function createZip(entries) {
   return Buffer.concat([...localParts, centralBuf, eocd])
 }
 
+const IGNORED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
+
 function collectFiles(entryPath, out = []) {
   const full = join(EXT_DIR, entryPath)
   const st = statSync(full)
   if (st.isDirectory()) {
-    for (const child of readdirSync(full).sort()) {
+    for (const child of readdirSync(full).toSorted()) {
+      if (child.startsWith('.') || IGNORED_NAMES.has(child)) continue
       collectFiles(join(entryPath, child), out)
     }
   } else {
@@ -120,11 +119,17 @@ delete chromeManifest.browser_specific_settings
 mkdirSync(DIST_DIR, { recursive: true })
 
 const firefoxZip = createZip([
-  { name: 'manifest.json', data: Buffer.from(JSON.stringify(firefoxManifest, null, 2) + '\n', 'utf8') },
+  {
+    name: 'manifest.json',
+    data: Buffer.from(JSON.stringify(firefoxManifest, null, 2) + '\n', 'utf8'),
+  },
   ...staticEntries,
 ])
 const chromeZip = createZip([
-  { name: 'manifest.json', data: Buffer.from(JSON.stringify(chromeManifest, null, 2) + '\n', 'utf8') },
+  {
+    name: 'manifest.json',
+    data: Buffer.from(JSON.stringify(chromeManifest, null, 2) + '\n', 'utf8'),
+  },
   ...staticEntries,
 ])
 
@@ -133,5 +138,5 @@ const chOut = join(DIST_DIR, 'shared-pool-chrome.zip')
 writeFileSync(ffOut, firefoxZip)
 writeFileSync(chOut, chromeZip)
 
-console.log(`Built ${ffOut} (${firefoxZip.length} bytes)`)
-console.log(`Built ${chOut} (${chromeZip.length} bytes)`)
+process.stdout.write(`Built ${ffOut} (${firefoxZip.length} bytes)\n`)
+process.stdout.write(`Built ${chOut} (${chromeZip.length} bytes)\n`)

@@ -1,3 +1,12 @@
+import {
+  fetchWithTimeout,
+  getConfig,
+  isHttpUrl,
+  isLocalHostUrl,
+  isPlainHttpUrl,
+  originPattern,
+} from '../shared.js'
+
 const loadingView = document.getElementById('loading-view')
 const settingsView = document.getElementById('settings-view')
 const captureView = document.getElementById('capture-view')
@@ -24,41 +33,9 @@ const forceSaveBtn = document.getElementById('force-save')
 const copyRefBtn = document.getElementById('copy-ref')
 
 let currentTabUrl = ''
-let currentTabTitle = ''
 let lastRefTag = ''
+let copyTimer = null
 let isConfigured = false
-
-function isHttpUrl(url) {
-  return typeof url === 'string' && /^https?:\/\//i.test(url.trim())
-}
-
-async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    return await fetch(url, { ...options, signal: controller.signal })
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-async function getConfig() {
-  const data = await chrome.storage.local.get(['serverUrl', 'apiToken', 'defaultSpaceId'])
-  return {
-    serverUrl: (data.serverUrl || '').replace(/\/+$/, ''),
-    apiToken: data.apiToken || '',
-    defaultSpaceId: data.defaultSpaceId || '',
-  }
-}
-
-function isLocalHostUrl(url) {
-  try {
-    const u = new URL(url)
-    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]'
-  } catch {
-    return false
-  }
-}
 
 function showView(name) {
   loadingView.hidden = name !== 'loading'
@@ -74,7 +51,7 @@ function showView(name) {
   }
 }
 
-async function loadSpaces(cfg) {
+async function loadSpaces(cfg, { persistFallback = true } = {}) {
   const res = await fetchWithTimeout(`${cfg.serverUrl}/api/v1/spaces`, {
     headers: { Authorization: `Bearer ${cfg.apiToken}` },
   })
@@ -90,17 +67,24 @@ async function loadSpaces(cfg) {
     spaceSelect.appendChild(opt)
   }
 
+  let resolvedSpaceId = ''
   if (cfg.defaultSpaceId && spaces.some((s) => s.id === cfg.defaultSpaceId)) {
-    spaceSelect.value = cfg.defaultSpaceId
+    resolvedSpaceId = cfg.defaultSpaceId
   } else {
-    // Clear stale defaultSpaceId (e.g. deleted space or switched server) so right-click save never 404s
-    const fallbackId = spaces.find((s) => s.is_inbox)?.id || spaces[0]?.id || ''
-    if (fallbackId) spaceSelect.value = fallbackId
-    await chrome.storage.local.set({ defaultSpaceId: fallbackId })
+    resolvedSpaceId = spaces.find((s) => s.is_inbox)?.id || spaces[0]?.id || ''
+    if (persistFallback) {
+      await chrome.storage.local.set({ defaultSpaceId: resolvedSpaceId })
+    }
   }
+  if (resolvedSpaceId) spaceSelect.value = resolvedSpaceId
+  return resolvedSpaceId
 }
 
 function setResult(text, { isError = false, refTag = '', showForce = false } = {}) {
+  if (copyTimer) {
+    clearTimeout(copyTimer)
+    copyTimer = null
+  }
   resultText.textContent = text
   resultBox.classList.toggle('is-error', isError)
   forceSaveBtn.hidden = !showForce
@@ -109,6 +93,7 @@ function setResult(text, { isError = false, refTag = '', showForce = false } = {
     copyRefBtn.textContent = refTag
     copyRefBtn.hidden = false
   } else {
+    lastRefTag = ''
     copyRefBtn.hidden = true
   }
   resultBox.hidden = false
@@ -131,8 +116,7 @@ async function init() {
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   currentTabUrl = tab?.url || ''
-  currentTabTitle = tab?.title || ''
-  tabTitleEl.textContent = currentTabTitle || 'Untitled page'
+  tabTitleEl.textContent = tab?.title || 'Untitled page'
   tabUrlEl.textContent = currentTabUrl
   updateTabValidityUI()
 
@@ -169,7 +153,7 @@ settingsForm.addEventListener('submit', async (e) => {
     settingsMsg.classList.add('is-error')
     return
   }
-  if (serverUrl.startsWith('http://') && !isLocalHostUrl(serverUrl)) {
+  if (isPlainHttpUrl(serverUrl) && !isLocalHostUrl(serverUrl)) {
     settingsMsg.textContent = 'Use https:// for remote servers (http:// is only for localhost).'
     settingsMsg.classList.add('is-error')
     return
@@ -179,11 +163,29 @@ settingsForm.addEventListener('submit', async (e) => {
   saveSettingsBtn.textContent = 'Connecting…'
   settingsMsg.textContent = 'Testing connection…'
   try {
+    // Request host permission first (keeps user gesture intact in Chrome/Firefox MV3).
+    const granted = await chrome.permissions.request({
+      origins: [originPattern(serverUrl)],
+    })
+    if (!granted) {
+      settingsMsg.textContent =
+        'Host permission denied. Allow access to your server URL to connect.'
+      settingsMsg.classList.add('is-error')
+      return
+    }
+
     const prevCfg = await getConfig()
     const preserveDefault = prevCfg.serverUrl === serverUrl ? prevCfg.defaultSpaceId : ''
-    // Verify connection BEFORE persisting credentials
-    await loadSpaces({ serverUrl, apiToken, defaultSpaceId: preserveDefault })
-    await chrome.storage.local.set({ serverUrl, apiToken })
+    // Verify connection BEFORE persisting credentials or defaultSpaceId.
+    const resolvedSpaceId = await loadSpaces(
+      { serverUrl, apiToken, defaultSpaceId: preserveDefault },
+      { persistFallback: false },
+    )
+    await chrome.storage.local.set({
+      serverUrl,
+      apiToken,
+      defaultSpaceId: resolvedSpaceId,
+    })
     isConfigured = true
     settingsMsg.textContent = ''
     showView('capture')
@@ -198,12 +200,24 @@ settingsForm.addEventListener('submit', async (e) => {
 })
 
 spaceSelect.addEventListener('change', async () => {
-  await chrome.storage.local.set({ defaultSpaceId: spaceSelect.value })
+  try {
+    await chrome.storage.local.set({ defaultSpaceId: spaceSelect.value })
+  } catch (err) {
+    setResult(`Could not save default space: ${err?.message || err}`, { isError: true })
+  }
 })
 
 async function submitCapture(force = false) {
   if (!isHttpUrl(currentTabUrl)) return
   const cfg = await getConfig()
+  if (!cfg.serverUrl || !cfg.apiToken) {
+    isConfigured = false
+    settingsMsg.textContent = 'Enter your Server URL and API Token to save pages.'
+    settingsMsg.classList.add('is-error')
+    showView('settings')
+    return
+  }
+
   saveBtn.disabled = true
   forceSaveBtn.disabled = true
   saveBtn.textContent = 'Saving…'
@@ -270,11 +284,16 @@ forceSaveBtn.addEventListener('click', async () => {
 
 copyRefBtn.addEventListener('click', async () => {
   if (!lastRefTag) return
+  const tag = lastRefTag
   try {
-    await navigator.clipboard.writeText(lastRefTag)
+    await navigator.clipboard.writeText(tag)
     copyRefBtn.textContent = 'Copied ✓'
-    setTimeout(() => {
-      copyRefBtn.textContent = lastRefTag
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      copyTimer = null
+      if (lastRefTag === tag) {
+        copyRefBtn.textContent = tag
+      }
     }, 1500)
   } catch {
     copyRefBtn.textContent = 'Copy failed'

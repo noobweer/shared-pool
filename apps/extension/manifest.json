@@ -22,7 +22,7 @@
     "type": "module"
   },
   "permissions": ["activeTab", "storage", "contextMenus", "notifications", "alarms"],
-  "host_permissions": ["http://*/*", "https://*/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "browser_specific_settings": {
     "gecko": {
       "id": "shared-pool-ext@personal.vault",
