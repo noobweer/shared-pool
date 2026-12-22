@@ -12,6 +12,61 @@ import (
 	pgvector_go "github.com/pgvector/pgvector-go"
 )
 
+const computeSpaceEmbeddingCentroids = `-- name: ComputeSpaceEmbeddingCentroids :many
+SELECT s.id AS space_id,
+       s.name AS space_name,
+       COUNT(i.id)::int AS item_count,
+       AVG(i.embedding)::vector(768) AS centroid
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+JOIN items i ON i.space_id = s.id
+WHERE (s.owner_id = $1 OR sm.role = 'editor')
+  AND s.is_inbox = FALSE
+  AND i.embedding_status = 'done'
+  AND i.embedding IS NOT NULL
+  AND i.embedding_model = $2::text
+GROUP BY s.id, s.name
+HAVING COUNT(i.id) >= 3
+ORDER BY s.name ASC
+`
+
+type ComputeSpaceEmbeddingCentroidsParams struct {
+	UserID         uuid.UUID `json:"user_id"`
+	EmbeddingModel string    `json:"embedding_model"`
+}
+
+type ComputeSpaceEmbeddingCentroidsRow struct {
+	SpaceID   uuid.UUID          `json:"space_id"`
+	SpaceName string             `json:"space_name"`
+	ItemCount int32              `json:"item_count"`
+	Centroid  pgvector_go.Vector `json:"centroid"`
+}
+
+func (q *Queries) ComputeSpaceEmbeddingCentroids(ctx context.Context, arg ComputeSpaceEmbeddingCentroidsParams) ([]ComputeSpaceEmbeddingCentroidsRow, error) {
+	rows, err := q.db.Query(ctx, computeSpaceEmbeddingCentroids, arg.UserID, arg.EmbeddingModel)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ComputeSpaceEmbeddingCentroidsRow{}
+	for rows.Next() {
+		var i ComputeSpaceEmbeddingCentroidsRow
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.SpaceName,
+			&i.ItemCount,
+			&i.Centroid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countPendingEmbeddingsForUser = `-- name: CountPendingEmbeddingsForUser :one
 SELECT COUNT(*)::int FROM items
 WHERE created_by = $1
