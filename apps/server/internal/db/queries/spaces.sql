@@ -6,44 +6,93 @@ RETURNING *;
 -- name: ListSpacesForUser :many
 SELECT
     s.*,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+LEFT JOIN (
+    SELECT
+        space_id,
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE canvas_placed = FALSE)::int AS unplaced_count
+    FROM items
+    GROUP BY space_id
+) c ON c.space_id = s.id
 WHERE s.owner_id = $1 OR sm.user_id = $1
 ORDER BY s.is_inbox DESC, s.sort_order ASC, s.created_at ASC;
 
 -- name: ListWritableSpacesForUser :many
 SELECT
     s.*,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+LEFT JOIN (
+    SELECT
+        space_id,
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE canvas_placed = FALSE)::int AS unplaced_count
+    FROM items
+    GROUP BY space_id
+) c ON c.space_id = s.id
 WHERE s.owner_id = $1 OR sm.role = 'editor'
 ORDER BY s.is_inbox DESC, s.sort_order ASC, s.created_at ASC;
+
+-- name: GetSpaceReadable :one
+SELECT s.*
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE s.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
+
+-- name: GetSpaceWritable :one
+SELECT s.*
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE s.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor');
 
 -- name: GetSpaceForUser :one
 SELECT
     s.*,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE i.canvas_placed = FALSE)::int AS unplaced_count
+    FROM items i
+    WHERE i.space_id = s.id
+) c ON TRUE
 WHERE s.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
 
 -- name: GetSpaceWritableByUser :one
 SELECT
     s.*,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE i.canvas_placed = FALSE)::int AS unplaced_count
+    FROM items i
+    WHERE i.space_id = s.id
+) c ON TRUE
 WHERE s.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor');
+
+-- name: GetSpaceForUpdate :one
+SELECT *
+FROM spaces
+WHERE id = $1
+FOR UPDATE;
 
 -- name: GetInboxSpace :one
 SELECT * FROM spaces
 WHERE owner_id = $1 AND is_inbox = TRUE
+ORDER BY created_at ASC
 LIMIT 1;
 
 -- name: UpdateSpace :one
@@ -54,8 +103,15 @@ SET
     visibility = COALESCE(sqlc.narg('visibility'), visibility),
     sort_order = COALESCE(sqlc.narg('sort_order'), sort_order),
     updated_at = NOW()
-WHERE id = $1 AND owner_id = $2
-RETURNING *;
+FROM (
+    SELECT
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE i.canvas_placed = FALSE)::int AS unplaced_count
+    FROM items i
+    WHERE i.space_id = $1
+) counts
+WHERE spaces.id = $1 AND spaces.owner_id = $2
+RETURNING spaces.*, counts.item_count, counts.unplaced_count;
 
 -- name: ListSpaceMediaPaths :many
 SELECT media_path, thumb_path

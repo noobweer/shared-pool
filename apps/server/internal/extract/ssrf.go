@@ -16,7 +16,7 @@ var trackingParams = map[string]bool{
 	"utm_source": true, "utm_medium": true, "utm_campaign": true,
 	"utm_term": true, "utm_content": true, "utm_id": true,
 	"fbclid": true, "gclid": true, "igshid": true, "si": true,
-	"ref": true, "ref_src": true, "ref_url": true, "s": true, "t": true,
+	"ref": true, "ref_src": true, "ref_url": true,
 }
 
 func isPublicAddr(addr netip.Addr) bool {
@@ -103,21 +103,43 @@ func CanonicalizeURL(raw string) (normalized string, canonical string, domain st
 	return normalized, canonical, domain, nil
 }
 
+func isPinterestDomain(d string) bool {
+	if d == "pin.it" {
+		return true
+	}
+	labels := strings.Split(d, ".")
+	for i, lbl := range labels {
+		if lbl == "pinterest" && i+1 < len(labels) {
+			// Require pinterest to be the registrable domain label (e.g. pinterest.com, ru.pinterest.com, pinterest.co.uk).
+			rem := len(labels) - 1 - i
+			if rem == 1 || (rem == 2 && labels[i+1] == "co") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func DetectKind(domain string, rawURL string) string {
 	d := strings.ToLower(domain)
 	switch {
 	case d == "youtube.com" || d == "m.youtube.com" || d == "youtu.be" || strings.HasSuffix(d, ".youtube.com"):
 		return "youtube"
-	case d == "pinterest.com" || d == "pin.it" || strings.HasPrefix(d, "pinterest.") || strings.Contains(d, ".pinterest."):
+	case isPinterestDomain(d):
 		return "pinterest"
 	case d == "x.com" || d == "twitter.com" || d == "mobile.twitter.com" || d == "fxtwitter.com" || d == "vxtwitter.com":
 		return "x"
 	case d == "reddit.com" || d == "old.reddit.com" || d == "redd.it" || strings.HasSuffix(d, ".reddit.com"):
 		return "reddit"
 	default:
-		lower := strings.ToLower(rawURL)
+		pathPart := strings.ToLower(rawURL)
+		if u, err := url.Parse(rawURL); err == nil {
+			pathPart = strings.ToLower(u.Path)
+		} else {
+			pathPart = strings.Split(strings.Split(pathPart, "?")[0], "#")[0]
+		}
 		for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".gif"} {
-			if strings.HasSuffix(strings.Split(lower, "?")[0], ext) {
+			if strings.HasSuffix(pathPart, ext) {
 				return "image"
 			}
 		}

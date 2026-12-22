@@ -214,6 +214,67 @@ func (q *Queries) ListSectionsBySpace(ctx context.Context, spaceID uuid.UUID) ([
 	return items, nil
 }
 
+const updateSectionForUser = `-- name: UpdateSectionForUser :one
+UPDATE sections sec
+SET
+    title = COALESCE($1, sec.title),
+    x = COALESCE($2, sec.x),
+    y = COALESCE($3, sec.y),
+    width = COALESCE($4, sec.width),
+    height = COALESCE($5, sec.height),
+    color = COALESCE($6, sec.color),
+    z_index = COALESCE($7, sec.z_index),
+    updated_at = NOW()
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $9
+WHERE sec.id = $8
+  AND s.id = sec.space_id
+  AND (s.owner_id = $9 OR sm.role = 'editor')
+RETURNING sec.id, sec.short_id, sec.space_id, sec.title, sec.x, sec.y, sec.width, sec.height, sec.color, sec.z_index, sec.created_at, sec.updated_at
+`
+
+type UpdateSectionForUserParams struct {
+	Title  *string   `json:"title"`
+	X      *float64  `json:"x"`
+	Y      *float64  `json:"y"`
+	Width  *float64  `json:"width"`
+	Height *float64  `json:"height"`
+	Color  *string   `json:"color"`
+	ZIndex *int32    `json:"z_index"`
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) UpdateSectionForUser(ctx context.Context, arg UpdateSectionForUserParams) (Section, error) {
+	row := q.db.QueryRow(ctx, updateSectionForUser,
+		arg.Title,
+		arg.X,
+		arg.Y,
+		arg.Width,
+		arg.Height,
+		arg.Color,
+		arg.ZIndex,
+		arg.ID,
+		arg.UserID,
+	)
+	var i Section
+	err := row.Scan(
+		&i.ID,
+		&i.ShortID,
+		&i.SpaceID,
+		&i.Title,
+		&i.X,
+		&i.Y,
+		&i.Width,
+		&i.Height,
+		&i.Color,
+		&i.ZIndex,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateSectionScoped = `-- name: UpdateSectionScoped :one
 UPDATE sections
 SET

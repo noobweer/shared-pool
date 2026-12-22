@@ -80,7 +80,7 @@ func (s *Server) registerAuth(api huma.API) {
 	}, func(ctx context.Context, _ *struct{}) (*AuthStatusOutput, error) {
 		initialized, err := s.AuthSvc.IsInitialized(ctx)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("failed to check status", err)
+			return nil, internalErr("check auth status", err)
 		}
 		out := &AuthStatusOutput{}
 		out.Body.Initialized = initialized
@@ -101,7 +101,7 @@ func (s *Server) registerAuth(api huma.API) {
 			case errors.Is(err, auth.ErrInvalidInput):
 				return nil, huma.Error400BadRequest("could not create owner")
 			default:
-				return nil, huma.Error500InternalServerError("setup failed", err)
+				return nil, internalErr("setup owner", err)
 			}
 		}
 		out := &AuthUserOutput{SetCookie: s.sessionCookie(res.RawToken)}
@@ -125,7 +125,7 @@ func (s *Server) registerAuth(api huma.API) {
 			case errors.Is(err, auth.ErrInvalidInput):
 				return nil, huma.Error400BadRequest("could not register user")
 			default:
-				return nil, huma.Error500InternalServerError("registration failed", err)
+				return nil, internalErr("register user", err)
 			}
 		}
 		out := &AuthUserOutput{SetCookie: s.sessionCookie(res.RawToken)}
@@ -144,7 +144,7 @@ func (s *Server) registerAuth(api huma.API) {
 			if errors.Is(err, auth.ErrInvalidCredentials) {
 				return nil, huma.Error401Unauthorized("invalid email or password")
 			}
-			return nil, huma.Error500InternalServerError("login failed", err)
+			return nil, internalErr("login", err)
 		}
 		out := &AuthUserOutput{SetCookie: s.sessionCookie(res.RawToken)}
 		out.Body.User = toUserDTO(res.User)
@@ -207,7 +207,7 @@ func (s *Server) registerAuth(api huma.API) {
 			if errors.Is(err, auth.ErrInvalidInput) {
 				return nil, huma.Error400BadRequest("display_name cannot be empty")
 			}
-			return nil, huma.Error500InternalServerError("update profile", err)
+			return nil, internalErr("update profile", err)
 		}
 		out := &MeOutput{}
 		out.Body.User = toUserDTO(updated)

@@ -20,17 +20,17 @@ type ListSpacesOutput struct {
 type CreateSpaceInput struct {
 	Body struct {
 		Name       string `json:"name" minLength:"1" maxLength:"80"`
-		Icon       string `json:"icon,omitempty"`
-		Visibility string `json:"visibility,omitempty" enum:"private,shared,public_link"`
+		Icon       string `json:"icon,omitempty" maxLength:"40"`
+		Visibility string `json:"visibility,omitempty" enum:"private,shared"`
 	}
 }
 
 type UpdateSpaceInput struct {
 	ID   uuid.UUID `path:"id"`
 	Body struct {
-		Name       *string `json:"name,omitempty"`
-		Icon       *string `json:"icon,omitempty"`
-		Visibility *string `json:"visibility,omitempty" enum:"private,shared,public_link"`
+		Name       *string `json:"name,omitempty" minLength:"1" maxLength:"80"`
+		Icon       *string `json:"icon,omitempty" maxLength:"40"`
+		Visibility *string `json:"visibility,omitempty" enum:"private,shared"`
 		SortOrder  *int32  `json:"sort_order,omitempty"`
 	}
 }
@@ -54,7 +54,7 @@ func (s *Server) registerSpaces(api huma.API) {
 		}
 		rows, err := s.PoolSvc.ListSpaces(ctx, u.ID)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("list spaces", err)
+			return nil, internalErr("list spaces", err)
 		}
 		out := &ListSpacesOutput{}
 		out.Body.Spaces = make([]SpaceDTO, 0, len(rows))
@@ -92,7 +92,7 @@ func (s *Server) registerSpaces(api huma.API) {
 			Visibility: input.Body.Visibility,
 		})
 		if err != nil {
-			return nil, huma.Error500InternalServerError("create space", err)
+			return nil, internalErr("create space", err)
 		}
 		out := &SpaceOutput{}
 		out.Body.Space = toSpaceDTO(row)
@@ -121,10 +121,21 @@ func (s *Server) registerSpaces(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("space not found")
 			}
-			return nil, huma.Error500InternalServerError("update space", err)
+			return nil, internalErr("update space", err)
 		}
 		out := &SpaceOutput{}
-		out.Body.Space = toSpaceDTO(row)
+		out.Body.Space = SpaceDTO{
+			ID:            row.ID,
+			ShortID:       row.ShortID,
+			Name:          row.Name,
+			Icon:          row.Icon,
+			IsInbox:       row.IsInbox,
+			Visibility:    row.Visibility,
+			SortOrder:     row.SortOrder,
+			ItemCount:     row.ItemCount,
+			UnplacedCount: row.UnplacedCount,
+			CreatedAt:     row.CreatedAt,
+		}
 		return out, nil
 	})
 
@@ -141,10 +152,16 @@ func (s *Server) registerSpaces(api huma.API) {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
 		if err := s.PoolSvc.DeleteSpace(ctx, u.ID, input.ID); err != nil {
-			if errors.Is(err, pool.ErrNotFound) {
-				return nil, huma.Error404NotFound("space not found or cannot delete inbox")
+			switch {
+			case errors.Is(err, pool.ErrInvalidInput):
+				return nil, huma.Error400BadRequest("cannot delete inbox space")
+			case errors.Is(err, pool.ErrForbidden):
+				return nil, huma.Error403Forbidden("only space owner can delete this space")
+			case errors.Is(err, pool.ErrNotFound):
+				return nil, huma.Error404NotFound("space not found")
+			default:
+				return nil, internalErr("delete space", err)
 			}
-			return nil, huma.Error500InternalServerError("delete space", err)
 		}
 		return &struct{}{}, nil
 	})

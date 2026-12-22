@@ -76,6 +76,7 @@ func (q *Queries) DeleteSpace(ctx context.Context, arg DeleteSpaceParams) (int64
 const getInboxSpace = `-- name: GetInboxSpace :one
 SELECT id, short_id, owner_id, name, icon, is_inbox, visibility, public_slug, sort_order, created_at, updated_at FROM spaces
 WHERE owner_id = $1 AND is_inbox = TRUE
+ORDER BY created_at ASC
 LIMIT 1
 `
 
@@ -98,13 +99,46 @@ func (q *Queries) GetInboxSpace(ctx context.Context, ownerID uuid.UUID) (Space, 
 	return i, err
 }
 
+const getSpaceForUpdate = `-- name: GetSpaceForUpdate :one
+SELECT id, short_id, owner_id, name, icon, is_inbox, visibility, public_slug, sort_order, created_at, updated_at
+FROM spaces
+WHERE id = $1
+FOR UPDATE
+`
+
+func (q *Queries) GetSpaceForUpdate(ctx context.Context, id uuid.UUID) (Space, error) {
+	row := q.db.QueryRow(ctx, getSpaceForUpdate, id)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.ShortID,
+		&i.OwnerID,
+		&i.Name,
+		&i.Icon,
+		&i.IsInbox,
+		&i.Visibility,
+		&i.PublicSlug,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getSpaceForUser = `-- name: GetSpaceForUser :one
 SELECT
     s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE i.canvas_placed = FALSE)::int AS unplaced_count
+    FROM items i
+    WHERE i.space_id = s.id
+) c ON TRUE
 WHERE s.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2)
 `
 
@@ -150,13 +184,82 @@ func (q *Queries) GetSpaceForUser(ctx context.Context, arg GetSpaceForUserParams
 	return i, err
 }
 
+const getSpaceReadable = `-- name: GetSpaceReadable :one
+SELECT s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE s.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2)
+`
+
+type GetSpaceReadableParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) GetSpaceReadable(ctx context.Context, arg GetSpaceReadableParams) (Space, error) {
+	row := q.db.QueryRow(ctx, getSpaceReadable, arg.ID, arg.UserID)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.ShortID,
+		&i.OwnerID,
+		&i.Name,
+		&i.Icon,
+		&i.IsInbox,
+		&i.Visibility,
+		&i.PublicSlug,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSpaceWritable = `-- name: GetSpaceWritable :one
+SELECT s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE s.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor')
+`
+
+type GetSpaceWritableParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) GetSpaceWritable(ctx context.Context, arg GetSpaceWritableParams) (Space, error) {
+	row := q.db.QueryRow(ctx, getSpaceWritable, arg.ID, arg.UserID)
+	var i Space
+	err := row.Scan(
+		&i.ID,
+		&i.ShortID,
+		&i.OwnerID,
+		&i.Name,
+		&i.Icon,
+		&i.IsInbox,
+		&i.Visibility,
+		&i.PublicSlug,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getSpaceWritableByUser = `-- name: GetSpaceWritableByUser :one
 SELECT
     s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE i.canvas_placed = FALSE)::int AS unplaced_count
+    FROM items i
+    WHERE i.space_id = s.id
+) c ON TRUE
 WHERE s.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor')
 `
 
@@ -262,10 +365,18 @@ func (q *Queries) ListSpaceMediaPaths(ctx context.Context, spaceID uuid.UUID) ([
 const listSpacesForUser = `-- name: ListSpacesForUser :many
 SELECT
     s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+LEFT JOIN (
+    SELECT
+        space_id,
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE canvas_placed = FALSE)::int AS unplaced_count
+    FROM items
+    GROUP BY space_id
+) c ON c.space_id = s.id
 WHERE s.owner_id = $1 OR sm.user_id = $1
 ORDER BY s.is_inbox DESC, s.sort_order ASC, s.created_at ASC
 `
@@ -323,10 +434,18 @@ func (q *Queries) ListSpacesForUser(ctx context.Context, userID uuid.UUID) ([]Li
 const listWritableSpacesForUser = `-- name: ListWritableSpacesForUser :many
 SELECT
     s.id, s.short_id, s.owner_id, s.name, s.icon, s.is_inbox, s.visibility, s.public_slug, s.sort_order, s.created_at, s.updated_at,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id) AS item_count,
-    (SELECT COUNT(*)::int FROM items i WHERE i.space_id = s.id AND i.canvas_placed = FALSE) AS unplaced_count
+    COALESCE(c.item_count, 0)::int AS item_count,
+    COALESCE(c.unplaced_count, 0)::int AS unplaced_count
 FROM spaces s
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+LEFT JOIN (
+    SELECT
+        space_id,
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE canvas_placed = FALSE)::int AS unplaced_count
+    FROM items
+    GROUP BY space_id
+) c ON c.space_id = s.id
 WHERE s.owner_id = $1 OR sm.role = 'editor'
 ORDER BY s.is_inbox DESC, s.sort_order ASC, s.created_at ASC
 `
@@ -389,8 +508,15 @@ SET
     visibility = COALESCE($5, visibility),
     sort_order = COALESCE($6, sort_order),
     updated_at = NOW()
-WHERE id = $1 AND owner_id = $2
-RETURNING id, short_id, owner_id, name, icon, is_inbox, visibility, public_slug, sort_order, created_at, updated_at
+FROM (
+    SELECT
+        COUNT(*)::int AS item_count,
+        COUNT(*) FILTER (WHERE i.canvas_placed = FALSE)::int AS unplaced_count
+    FROM items i
+    WHERE i.space_id = $1
+) counts
+WHERE spaces.id = $1 AND spaces.owner_id = $2
+RETURNING spaces.id, spaces.short_id, spaces.owner_id, spaces.name, spaces.icon, spaces.is_inbox, spaces.visibility, spaces.public_slug, spaces.sort_order, spaces.created_at, spaces.updated_at, counts.item_count, counts.unplaced_count
 `
 
 type UpdateSpaceParams struct {
@@ -402,7 +528,23 @@ type UpdateSpaceParams struct {
 	SortOrder  *int32    `json:"sort_order"`
 }
 
-func (q *Queries) UpdateSpace(ctx context.Context, arg UpdateSpaceParams) (Space, error) {
+type UpdateSpaceRow struct {
+	ID            uuid.UUID `json:"id"`
+	ShortID       string    `json:"short_id"`
+	OwnerID       uuid.UUID `json:"owner_id"`
+	Name          string    `json:"name"`
+	Icon          string    `json:"icon"`
+	IsInbox       bool      `json:"is_inbox"`
+	Visibility    string    `json:"visibility"`
+	PublicSlug    *string   `json:"public_slug"`
+	SortOrder     int32     `json:"sort_order"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	ItemCount     int32     `json:"item_count"`
+	UnplacedCount int32     `json:"unplaced_count"`
+}
+
+func (q *Queries) UpdateSpace(ctx context.Context, arg UpdateSpaceParams) (UpdateSpaceRow, error) {
 	row := q.db.QueryRow(ctx, updateSpace,
 		arg.ID,
 		arg.OwnerID,
@@ -411,7 +553,7 @@ func (q *Queries) UpdateSpace(ctx context.Context, arg UpdateSpaceParams) (Space
 		arg.Visibility,
 		arg.SortOrder,
 	)
-	var i Space
+	var i UpdateSpaceRow
 	err := row.Scan(
 		&i.ID,
 		&i.ShortID,
@@ -424,6 +566,8 @@ func (q *Queries) UpdateSpace(ctx context.Context, arg UpdateSpaceParams) (Space
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ItemCount,
+		&i.UnplacedCount,
 	)
 	return i, err
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -60,22 +61,32 @@ type BatchCanvasResult struct {
 }
 
 func (s *Service) ListSections(ctx context.Context, userID, spaceID uuid.UUID) ([]db.Section, error) {
-	if _, err := s.Queries.GetSpaceForUser(ctx, db.GetSpaceForUserParams{ID: spaceID, UserID: userID}); err != nil {
-		return nil, ErrNotFound
+	if _, err := s.Queries.GetSpaceReadable(ctx, db.GetSpaceReadableParams{ID: spaceID, UserID: userID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
 	}
 	return s.Queries.ListSectionsBySpace(ctx, spaceID)
 }
 
 func (s *Service) GetSectionByRef(ctx context.Context, userID uuid.UUID, rawRef string) (db.Section, error) {
-	cleaned := strings.TrimPrefix(strings.TrimSpace(rawRef), "pool:")
+	cleaned := stripPoolPrefix(rawRef)
 	if uid, err := uuid.Parse(cleaned); err == nil {
-		if sec, err := s.Queries.GetSectionForUser(ctx, db.GetSectionForUserParams{ID: uid, UserID: userID}); err == nil {
+		sec, err := s.Queries.GetSectionForUser(ctx, db.GetSectionForUserParams{ID: uid, UserID: userID})
+		if err == nil {
 			return sec, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return db.Section{}, err
 		}
 	}
 	sec, err := s.Queries.GetSectionByShortIDForUser(ctx, db.GetSectionByShortIDForUserParams{ShortID: cleaned, UserID: userID})
 	if err != nil {
-		return db.Section{}, ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Section{}, ErrNotFound
+		}
+		return db.Section{}, err
 	}
 	return sec, nil
 }
@@ -88,7 +99,7 @@ func (s *Service) ListItemsBySection(ctx context.Context, userID, sectionID uuid
 }
 
 func (s *Service) CreateSection(ctx context.Context, in CreateSectionInput) (db.Section, error) {
-	if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: in.SpaceID, UserID: in.UserID}); err != nil {
+	if _, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: in.SpaceID, UserID: in.UserID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return db.Section{}, ErrNotFound
 		}
@@ -140,23 +151,24 @@ func createSectionWithRetry(ctx context.Context, q *db.Queries, params db.Create
 }
 
 func (s *Service) UpdateSection(ctx context.Context, in UpdateSectionInput) (db.Section, error) {
-	sec, err := s.Queries.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: in.SectionID, UserID: in.UserID})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return db.Section{}, ErrNotFound
+	titlePtr := in.Title
+	if titlePtr != nil {
+		trimmed := strings.TrimSpace(*titlePtr)
+		if trimmed == "" {
+			return db.Section{}, fmt.Errorf("%w: section title cannot be empty", ErrInvalidInput)
 		}
-		return db.Section{}, err
+		titlePtr = &trimmed
 	}
-	row, err := s.Queries.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
-		ID:      sec.ID,
-		SpaceID: sec.SpaceID,
-		Title:   in.Title,
-		X:       in.X,
-		Y:       in.Y,
-		Width:   in.Width,
-		Height:  in.Height,
-		Color:   in.Color,
-		ZIndex:  in.ZIndex,
+	row, err := s.Queries.UpdateSectionForUser(ctx, db.UpdateSectionForUserParams{
+		ID:     in.SectionID,
+		UserID: in.UserID,
+		Title:  titlePtr,
+		X:      in.X,
+		Y:      in.Y,
+		Width:  in.Width,
+		Height: in.Height,
+		Color:  in.Color,
+		ZIndex: in.ZIndex,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -187,6 +199,10 @@ func (s *Service) DeleteSection(ctx context.Context, userID, sectionID uuid.UUID
 	return nil
 }
 
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items []CanvasItemMove, sections []CanvasSectionMove) (*BatchCanvasResult, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -200,74 +216,67 @@ func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items
 	touchedItemSpaces := make(map[uuid.UUID]struct{})
 
 	for _, m := range items {
-		item, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: m.ID, UserID: userID})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			return nil, fmt.Errorf("lookup item %s: %w", m.ID, err)
+		if !isFinite(m.CanvasX) || !isFinite(m.CanvasY) || !isFinite(m.CanvasW) {
+			return nil, fmt.Errorf("%w: canvas coordinates must be finite numbers", ErrInvalidInput)
 		}
 		secNull := uuid.NullUUID{}
-		if m.SectionID != nil && *m.SectionID != uuid.Nil {
-			sec, sErr := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: *m.SectionID, UserID: userID})
-			if sErr != nil {
-				if errors.Is(sErr, pgx.ErrNoRows) {
-					return nil, fmt.Errorf("%w: target section not found or read-only", ErrInvalidInput)
-				}
-				return nil, fmt.Errorf("lookup section %s: %w", *m.SectionID, sErr)
-			}
-			if sec.SpaceID != item.SpaceID {
-				return nil, fmt.Errorf("%w: target section belongs to a different space", ErrInvalidInput)
-			}
-			secNull = uuid.NullUUID{UUID: sec.ID, Valid: true}
+		hasSection := m.SectionID != nil && *m.SectionID != uuid.Nil
+		if hasSection {
+			secNull = uuid.NullUUID{UUID: *m.SectionID, Valid: true}
 		}
 		w := m.CanvasW
 		if w < 180 {
 			w = 280
 		}
-		if _, err := q.UpdateItemCanvasPlacementScoped(ctx, db.UpdateItemCanvasPlacementScopedParams{
-			ID:           item.ID,
-			SpaceID:      item.SpaceID,
+		updated, err := q.UpdateItemCanvasPlacementForUser(ctx, db.UpdateItemCanvasPlacementForUserParams{
+			ID:           m.ID,
+			UserID:       userID,
 			SectionID:    secNull,
 			CanvasPlaced: m.CanvasPlaced,
 			CanvasX:      m.CanvasX,
 			CanvasY:      m.CanvasY,
 			CanvasW:      w,
-		}); err != nil {
+		})
+		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
+				if hasSection {
+					// Distinguish missing/unwritable item from invalid/cross-space section.
+					if _, itemErr := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: m.ID, UserID: userID}); itemErr == nil {
+						return nil, fmt.Errorf("%w: target section not found or belongs to a different space", ErrInvalidInput)
+					} else if !errors.Is(itemErr, pgx.ErrNoRows) {
+						return nil, fmt.Errorf("lookup item %s: %w", m.ID, itemErr)
+					}
+				}
 				continue
 			}
-			return nil, fmt.Errorf("update item placement %s: %w", item.ID, err)
+			return nil, fmt.Errorf("update item placement %s: %w", m.ID, err)
 		}
 		res.UpdatedItems++
-		touchedItemSpaces[item.SpaceID] = struct{}{}
-		touchedSectionSpaces[item.SpaceID] = struct{}{}
+		touchedItemSpaces[updated.SpaceID] = struct{}{}
+		touchedSectionSpaces[updated.SpaceID] = struct{}{}
 	}
 
 	for _, sm := range sections {
-		sec, err := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: sm.ID, UserID: userID})
+		if !isFinite(sm.X) || !isFinite(sm.Y) || !isFinite(sm.Width) || !isFinite(sm.Height) {
+			return nil, fmt.Errorf("%w: section coordinates must be finite numbers", ErrInvalidInput)
+		}
+		x, y, w, h := sm.X, sm.Y, sm.Width, sm.Height
+		updated, err := q.UpdateSectionForUser(ctx, db.UpdateSectionForUserParams{
+			ID:     sm.ID,
+			UserID: userID,
+			X:      &x,
+			Y:      &y,
+			Width:  &w,
+			Height: &h,
+		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
-			return nil, fmt.Errorf("lookup section %s: %w", sm.ID, err)
-		}
-		x, y, w, h := sm.X, sm.Y, sm.Width, sm.Height
-		if _, err := q.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
-			ID:      sec.ID,
-			SpaceID: sec.SpaceID,
-			X:       &x,
-			Y:       &y,
-			Width:   &w,
-			Height:  &h,
-		}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
-			return nil, fmt.Errorf("update section %s: %w", sec.ID, err)
+			return nil, fmt.Errorf("update section %s: %w", sm.ID, err)
 		}
 		res.UpdatedSections++
-		touchedSectionSpaces[sec.SpaceID] = struct{}{}
+		touchedSectionSpaces[updated.SpaceID] = struct{}{}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

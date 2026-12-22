@@ -89,9 +89,17 @@ func (e *Extractor) Extract(ctx context.Context, rawURL string) (*Result, error)
 		extractErr = e.extractReddit(ctx, res)
 	case "image":
 		res.ImageURL = norm
-		parts := strings.Split(strings.Split(norm, "?")[0], "/")
+		pathStr := strings.Split(strings.Split(norm, "?")[0], "#")[0]
+		if pu, pErr := url.Parse(norm); pErr == nil && pu.Path != "" {
+			pathStr = pu.Path
+		}
+		parts := strings.Split(pathStr, "/")
 		if len(parts) > 0 && parts[len(parts)-1] != "" {
-			res.Title = parts[len(parts)-1]
+			if unescaped, uErr := url.PathUnescape(parts[len(parts)-1]); uErr == nil {
+				res.Title = unescaped
+			} else {
+				res.Title = parts[len(parts)-1]
+			}
 		}
 	default:
 		extractErr = e.extractWeb(ctx, res)
@@ -142,6 +150,7 @@ func safeImageReferer(imgURL *url.URL, rawReferer string) string {
 	if !strings.EqualFold(ref.Hostname(), imgURL.Hostname()) {
 		return ""
 	}
+	ref.User = nil
 	ref.RawQuery = ""
 	ref.Fragment = ""
 	return ref.String()

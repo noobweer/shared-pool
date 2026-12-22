@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -29,10 +30,10 @@ type ListItemsOutput struct {
 
 type CreateItemInput struct {
 	Body struct {
-		URL      string     `json:"url" minLength:"3"`
+		URL      string     `json:"url" minLength:"3" maxLength:"2048"`
 		SpaceID  *uuid.UUID `json:"space_id,omitempty"`
-		Title    string     `json:"title,omitempty"`
-		UserNote string     `json:"user_note,omitempty"`
+		Title    string     `json:"title,omitempty" maxLength:"200"`
+		UserNote string     `json:"user_note,omitempty" maxLength:"4000"`
 		Tags     []string   `json:"tags,omitempty" maxItems:"20"`
 		Force    bool       `json:"force,omitempty"`
 	}
@@ -49,8 +50,8 @@ type UpdateItemInput struct {
 	ID   uuid.UUID `path:"id"`
 	Body struct {
 		SpaceID      *uuid.UUID `json:"space_id,omitempty"`
-		Title        *string    `json:"title,omitempty"`
-		UserNote     *string    `json:"user_note,omitempty"`
+		Title        *string    `json:"title,omitempty" maxLength:"200"`
+		UserNote     *string    `json:"user_note,omitempty" maxLength:"4000"`
 		Tags         []string   `json:"tags,omitempty" maxItems:"20"`
 		CanvasPlaced *bool      `json:"canvas_placed,omitempty"`
 		CanvasX      *float64   `json:"canvas_x,omitempty"`
@@ -65,7 +66,19 @@ type ListTagsOutput struct {
 	}
 }
 
-func (s *Server) registerItems(api huma.API) {
+func parseOptionalSpaceID(raw string) (*uuid.UUID, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	id, err := uuid.Parse(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func (s *Server) registerItems(api huma.API, itemsLimiter *auth.IPRateLimiter) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-items",
 		Method:      http.MethodGet,
@@ -77,11 +90,9 @@ func (s *Server) registerItems(api huma.API) {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
 
-		var spacePtr *uuid.UUID
-		if input.SpaceID != "" {
-			if id, err := uuid.Parse(input.SpaceID); err == nil {
-				spacePtr = &id
-			}
+		spacePtr, err := parseOptionalSpaceID(input.SpaceID)
+		if err != nil {
+			return nil, huma.Error400BadRequest("invalid space_id")
 		}
 
 		rows, err := s.PoolSvc.ListItems(ctx, pool.ListItemsFilter{
@@ -94,7 +105,7 @@ func (s *Server) registerItems(api huma.API) {
 			Offset:  input.Offset,
 		})
 		if err != nil {
-			return nil, huma.Error500InternalServerError("list items", err)
+			return nil, internalErr("list items", err)
 		}
 		out := &ListItemsOutput{}
 		out.Body.Items = make([]ItemDTO, 0, len(rows))
@@ -114,10 +125,16 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
+		if itemsLimiter != nil && !itemsLimiter.AllowKey("item:"+u.ID.String()) {
+			return nil, huma.Error429TooManyRequests("too many item requests, try again shortly")
+		}
 
 		sp, err := s.PoolSvc.ResolveWritableSpace(ctx, u.ID, input.Body.SpaceID)
 		if err != nil {
-			return nil, huma.Error404NotFound("target space not found or read-only")
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("target space not found or read-only")
+			}
+			return nil, internalErr("resolve writable space", err)
 		}
 
 		res, err := s.PoolSvc.IngestURL(ctx, pool.IngestURLInput{
@@ -133,9 +150,9 @@ func (s *Server) registerItems(api huma.API) {
 		})
 		if err != nil {
 			if errors.Is(err, pool.ErrInvalidInput) {
-				return nil, huma.Error400BadRequest("invalid url", err)
+				return nil, huma.Error400BadRequest("invalid url")
 			}
-			return nil, huma.Error500InternalServerError("create item", err)
+			return nil, internalErr("create item", err)
 		}
 
 		out := &ItemOutput{}
@@ -161,7 +178,7 @@ func (s *Server) registerItems(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("item not found")
 			}
-			return nil, huma.Error500InternalServerError("get item", err)
+			return nil, internalErr("get item", err)
 		}
 		out := &ItemOutput{}
 		out.Body.Item = toItemDTO(rec.Item, rec.SpaceName, rec.SpaceShortID)
@@ -192,9 +209,9 @@ func (s *Server) registerItems(api huma.API) {
 		})
 		if err != nil {
 			if errors.Is(err, pool.ErrNotFound) {
-				return nil, huma.Error404NotFound(err.Error())
+				return nil, huma.Error404NotFound("item or target space not found")
 			}
-			return nil, huma.Error500InternalServerError("update item", err)
+			return nil, internalErr("update item", err)
 		}
 		out := &ItemOutput{}
 		out.Body.Item = toItemDTO(rec.Item, rec.SpaceName, rec.SpaceShortID)
@@ -217,7 +234,7 @@ func (s *Server) registerItems(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("item not found")
 			}
-			return nil, huma.Error500InternalServerError("delete item", err)
+			return nil, internalErr("delete item", err)
 		}
 		return &struct{}{}, nil
 	})
@@ -234,15 +251,13 @@ func (s *Server) registerItems(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		var spacePtr *uuid.UUID
-		if input.SpaceID != "" {
-			if id, err := uuid.Parse(input.SpaceID); err == nil {
-				spacePtr = &id
-			}
+		spacePtr, err := parseOptionalSpaceID(input.SpaceID)
+		if err != nil {
+			return nil, huma.Error400BadRequest("invalid space_id")
 		}
 		rows, err := s.PoolSvc.ListTags(ctx, u.ID, spacePtr)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("list tags", err)
+			return nil, internalErr("list tags", err)
 		}
 		out := &ListTagsOutput{}
 		out.Body.Tags = make([]TagCountDTO, 0, len(rows))
@@ -254,14 +269,5 @@ func (s *Server) registerItems(api huma.API) {
 }
 
 func listRowToDTO(r db.ListItemsRow) ItemDTO {
-	return toItemDTO(db.Item{
-		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
-		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,
-		Domain: r.Domain, Title: r.Title, AiSummary: r.AiSummary, UserNote: r.UserNote,
-		UserNoteEn: r.UserNoteEn, Tags: r.Tags, MediaPath: r.MediaPath, ThumbPath: r.ThumbPath,
-		MediaWidth: r.MediaWidth, MediaHeight: r.MediaHeight, CanvasPlaced: r.CanvasPlaced,
-		CanvasX: r.CanvasX, CanvasY: r.CanvasY, CanvasW: r.CanvasW,
-		EnrichmentStatus: r.EnrichmentStatus, RawMeta: r.RawMeta,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}, r.SpaceName, r.SpaceShortID)
+	return toItemDTO(r.Item, r.SpaceName, r.SpaceShortID)
 }

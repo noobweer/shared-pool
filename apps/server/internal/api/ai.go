@@ -111,7 +111,7 @@ func (s *Server) registerAI(api huma.API) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("item not found")
 			}
-			return nil, huma.Error500InternalServerError("reset enrichment", err)
+			return nil, internalErr("reset enrichment", err)
 		}
 		return &struct{}{}, nil
 	})
@@ -137,7 +137,7 @@ func (s *Server) registerAI(api huma.API) {
 			case errors.Is(err, pool.ErrNotFound):
 				return nil, huma.Error404NotFound("inbox space not found")
 			default:
-				return nil, huma.Error500InternalServerError("triage failed", err)
+				return nil, internalErr("triage failed", err)
 			}
 		}
 		out := &TriagePreviewOutput{}
@@ -162,7 +162,7 @@ func (s *Server) registerAI(api huma.API) {
 		}
 		moved, err := s.PoolSvc.ApplyInboxTriage(ctx, u.ID, moves)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("apply triage", err)
+			return nil, internalErr("apply triage", err)
 		}
 		out := &ApplyTriageOutput{}
 		out.Body.Moved = moved
@@ -190,7 +190,7 @@ func (s *Server) registerAI(api huma.API) {
 			case errors.Is(err, pool.ErrNotFound):
 				return nil, huma.Error404NotFound("space not found or read-only")
 			default:
-				return nil, huma.Error500InternalServerError("build plan", err)
+				return nil, internalErr("build auto-organize plan", err)
 			}
 		}
 		out := &AutoOrganizePreviewOutput{}
@@ -219,7 +219,7 @@ func (s *Server) registerAI(api huma.API) {
 			case errors.Is(err, pool.ErrInvalidInput):
 				return nil, huma.Error400BadRequest(err.Error())
 			default:
-				return nil, huma.Error500InternalServerError("apply auto-organize", err)
+				return nil, internalErr("apply auto-organize", err)
 			}
 		}
 		out := &ApplyAutoOrganizeOutput{}

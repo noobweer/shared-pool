@@ -72,3 +72,30 @@ func TestSaveImageAndDelete(t *testing.T) {
 		t.Fatalf("expected file to be deleted")
 	}
 }
+
+func TestEXIFOrientationParseAndRotate(t *testing.T) {
+	// Minimal JPEG with APP1 Exif TIFF (little-endian) setting Orientation = 6 (90 CW).
+	tiff := []byte{
+		'I', 'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+		0x01, 0x00, // 1 entry
+		0x12, 0x01, // tag 0x0112 (Orientation)
+		0x03, 0x00, // type SHORT
+		0x01, 0x00, 0x00, 0x00, // count 1
+		0x06, 0x00, 0x00, 0x00, // value 6
+		0x00, 0x00, 0x00, 0x00, // next IFD
+	}
+	segLen := 2 + 6 + len(tiff)
+	raw := []byte{0xFF, 0xD8, 0xFF, 0xE1, byte(segLen >> 8), byte(segLen)}
+	raw = append(raw, []byte("Exif\x00\x00")...)
+	raw = append(raw, tiff...)
+	raw = append(raw, 0xFF, 0xD9)
+
+	if got := parseJPEGOrientation(raw); got != 6 {
+		t.Fatalf("parseJPEGOrientation = %d, want 6", got)
+	}
+	src := image.NewNRGBA(image.Rect(0, 0, 40, 20))
+	rotated := applyOrientation(src, 6)
+	if rotated.Bounds().Dx() != 20 || rotated.Bounds().Dy() != 40 {
+		t.Fatalf("expected swapped dims 20x40, got %dx%d", rotated.Bounds().Dx(), rotated.Bounds().Dy())
+	}
+}

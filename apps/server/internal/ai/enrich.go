@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
+	"github.com/shared-pool/server/internal/media"
 	"google.golang.org/genai"
 )
 
@@ -112,11 +114,46 @@ func (s *Service) processBatch(ctx context.Context) {
 		return
 	}
 
+	// Retry omitted items once with a focused text-only batch before marking them failed.
+	seen := make(map[string]bool, len(results))
+	for _, r := range results {
+		seen[r.ID] = true
+	}
+	var missing []db.Item
+	for _, it := range items {
+		if !seen[it.ID.String()] {
+			missing = append(missing, it)
+		}
+	}
+	if len(missing) > 0 && len(results) > 0 {
+		retryParts := s.buildEnrichPartsWithOptions(missing, existingTags, false)
+		retryCtx, retryCancel := context.WithTimeout(ctx, 30*time.Second)
+		retryResp, rErr := client.Models.GenerateContent(retryCtx, s.model, []*genai.Content{
+			{Role: genai.RoleUser, Parts: retryParts[:1]},
+		}, &genai.GenerateContentConfig{
+			ResponseMIMEType: "application/json",
+			Temperature:      ptrFloat32(0.2),
+		})
+		retryCancel()
+		if rErr != nil {
+			slog.Warn("gemini omitted-items retry failed", "missing", len(missing), "err", rErr)
+		} else {
+			var retryRes []enrichResultItem
+			if json.Unmarshal([]byte(stripJSONFences(retryResp.Text())), &retryRes) == nil {
+				results = append(results, retryRes...)
+			}
+		}
+	}
+
 	handled := s.persistEnrichmentResults(ctx, byID, items, results)
 	slog.Info("gemini batch enriched items", "count", handled)
 }
 
 func (s *Service) buildEnrichParts(items []db.Item, existingTags []string) []*genai.Part {
+	return s.buildEnrichPartsWithOptions(items, existingTags, true)
+}
+
+func (s *Service) buildEnrichPartsWithOptions(items []db.Item, existingTags []string, includeImages bool) []*genai.Part {
 	parts := make([]*genai.Part, 0, len(items)*2+1)
 	var sb strings.Builder
 	sb.WriteString(`You are tagging and summarizing saved design/dev references for a personal library called Shared Pool.
@@ -146,6 +183,10 @@ Return a strict JSON array of objects, one for each input item, with keys:
 	}
 	parts = append(parts, genai.NewPartFromText(sb.String()))
 
+	if !includeImages {
+		return parts
+	}
+	const maxInlineImageBytes = 4 << 20
 	for _, it := range items {
 		if it.ThumbPath == "" || s.media == nil {
 			continue
@@ -154,17 +195,18 @@ Return a strict JSON array of objects, one for each input item, with keys:
 		if pErr != nil {
 			continue
 		}
-		data, rErr := os.ReadFile(abs)
-		if rErr != nil || len(data) == 0 || len(data) > 4<<20 {
+		f, oErr := os.Open(abs)
+		if oErr != nil {
 			continue
 		}
-		mime := "image/webp"
-		if strings.HasSuffix(strings.ToLower(it.ThumbPath), ".jpg") {
-			mime = "image/jpeg"
+		data, rErr := io.ReadAll(io.LimitReader(f, maxInlineImageBytes+1))
+		_ = f.Close()
+		if rErr != nil || len(data) == 0 || len(data) > maxInlineImageBytes {
+			continue
 		}
 		parts = append(parts,
 			genai.NewPartFromText("Image for item id="+it.ID.String()),
-			genai.NewPartFromBytes(data, mime),
+			genai.NewPartFromBytes(data, media.ImageMIMEType(it.ThumbPath)),
 		)
 	}
 	return parts
@@ -201,8 +243,8 @@ func (s *Service) markBatchFailed(ctx context.Context, items []db.Item) {
 		if err := s.queries.MergeItemEnrichment(cleanupCtx, db.MergeItemEnrichmentParams{
 			ID:               it.ID,
 			Title:            "",
-			AiSummary:        it.AiSummary,
-			UserNoteEn:       it.UserNoteEn,
+			AiSummary:        "",
+			UserNoteEn:       "",
 			Tags:             []string{},
 			EnrichmentStatus: "failed",
 		}); err != nil {
@@ -226,6 +268,9 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 	defer writeCancel()
 
 	for _, r := range results {
+		if handled[r.ID] {
+			continue
+		}
 		orig, ok := byID[r.ID]
 		if !ok {
 			continue
@@ -254,8 +299,8 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 			if err := s.queries.MergeItemEnrichment(writeCtx, db.MergeItemEnrichmentParams{
 				ID:               it.ID,
 				Title:            "",
-				AiSummary:        it.AiSummary,
-				UserNoteEn:       it.UserNoteEn,
+				AiSummary:        "",
+				UserNoteEn:       "",
 				Tags:             []string{},
 				EnrichmentStatus: "failed",
 			}); err != nil {

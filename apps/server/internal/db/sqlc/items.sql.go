@@ -7,7 +7,6 @@ package db
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -185,68 +184,42 @@ type FindDuplicateByCanonicalURLParams struct {
 }
 
 type FindDuplicateByCanonicalURLRow struct {
-	ID               uuid.UUID     `json:"id"`
-	ShortID          string        `json:"short_id"`
-	SpaceID          uuid.UUID     `json:"space_id"`
-	SectionID        uuid.NullUUID `json:"section_id"`
-	CreatedBy        uuid.UUID     `json:"created_by"`
-	Kind             string        `json:"kind"`
-	Url              *string       `json:"url"`
-	CanonicalUrl     *string       `json:"canonical_url"`
-	Domain           string        `json:"domain"`
-	Title            string        `json:"title"`
-	AiSummary        string        `json:"ai_summary"`
-	UserNote         string        `json:"user_note"`
-	UserNoteEn       string        `json:"user_note_en"`
-	Tags             []string      `json:"tags"`
-	MediaPath        string        `json:"media_path"`
-	ThumbPath        string        `json:"thumb_path"`
-	MediaWidth       int32         `json:"media_width"`
-	MediaHeight      int32         `json:"media_height"`
-	CanvasPlaced     bool          `json:"canvas_placed"`
-	CanvasX          float64       `json:"canvas_x"`
-	CanvasY          float64       `json:"canvas_y"`
-	CanvasW          float64       `json:"canvas_w"`
-	EnrichmentStatus string        `json:"enrichment_status"`
-	RawMeta          []byte        `json:"raw_meta"`
-	SearchVector     interface{}   `json:"search_vector"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	SpaceName        string        `json:"space_name"`
-	SpaceShortID     string        `json:"space_short_id"`
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
 }
 
 func (q *Queries) FindDuplicateByCanonicalURL(ctx context.Context, arg FindDuplicateByCanonicalURLParams) (FindDuplicateByCanonicalURLRow, error) {
 	row := q.db.QueryRow(ctx, findDuplicateByCanonicalURL, arg.UserID, arg.CanonicalUrl)
 	var i FindDuplicateByCanonicalURLRow
 	err := row.Scan(
-		&i.ID,
-		&i.ShortID,
-		&i.SpaceID,
-		&i.SectionID,
-		&i.CreatedBy,
-		&i.Kind,
-		&i.Url,
-		&i.CanonicalUrl,
-		&i.Domain,
-		&i.Title,
-		&i.AiSummary,
-		&i.UserNote,
-		&i.UserNoteEn,
-		&i.Tags,
-		&i.MediaPath,
-		&i.ThumbPath,
-		&i.MediaWidth,
-		&i.MediaHeight,
-		&i.CanvasPlaced,
-		&i.CanvasX,
-		&i.CanvasY,
-		&i.CanvasW,
-		&i.EnrichmentStatus,
-		&i.RawMeta,
-		&i.SearchVector,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.Item.ID,
+		&i.Item.ShortID,
+		&i.Item.SpaceID,
+		&i.Item.SectionID,
+		&i.Item.CreatedBy,
+		&i.Item.Kind,
+		&i.Item.Url,
+		&i.Item.CanonicalUrl,
+		&i.Item.Domain,
+		&i.Item.Title,
+		&i.Item.AiSummary,
+		&i.Item.UserNote,
+		&i.Item.UserNoteEn,
+		&i.Item.Tags,
+		&i.Item.MediaPath,
+		&i.Item.ThumbPath,
+		&i.Item.MediaWidth,
+		&i.Item.MediaHeight,
+		&i.Item.CanvasPlaced,
+		&i.Item.CanvasX,
+		&i.Item.CanvasY,
+		&i.Item.CanvasW,
+		&i.Item.EnrichmentStatus,
+		&i.Item.RawMeta,
+		&i.Item.SearchVector,
+		&i.Item.CreatedAt,
+		&i.Item.UpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -267,68 +240,42 @@ type GetItemByIDForUserParams struct {
 }
 
 type GetItemByIDForUserRow struct {
-	ID               uuid.UUID     `json:"id"`
-	ShortID          string        `json:"short_id"`
-	SpaceID          uuid.UUID     `json:"space_id"`
-	SectionID        uuid.NullUUID `json:"section_id"`
-	CreatedBy        uuid.UUID     `json:"created_by"`
-	Kind             string        `json:"kind"`
-	Url              *string       `json:"url"`
-	CanonicalUrl     *string       `json:"canonical_url"`
-	Domain           string        `json:"domain"`
-	Title            string        `json:"title"`
-	AiSummary        string        `json:"ai_summary"`
-	UserNote         string        `json:"user_note"`
-	UserNoteEn       string        `json:"user_note_en"`
-	Tags             []string      `json:"tags"`
-	MediaPath        string        `json:"media_path"`
-	ThumbPath        string        `json:"thumb_path"`
-	MediaWidth       int32         `json:"media_width"`
-	MediaHeight      int32         `json:"media_height"`
-	CanvasPlaced     bool          `json:"canvas_placed"`
-	CanvasX          float64       `json:"canvas_x"`
-	CanvasY          float64       `json:"canvas_y"`
-	CanvasW          float64       `json:"canvas_w"`
-	EnrichmentStatus string        `json:"enrichment_status"`
-	RawMeta          []byte        `json:"raw_meta"`
-	SearchVector     interface{}   `json:"search_vector"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	SpaceName        string        `json:"space_name"`
-	SpaceShortID     string        `json:"space_short_id"`
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
 }
 
 func (q *Queries) GetItemByIDForUser(ctx context.Context, arg GetItemByIDForUserParams) (GetItemByIDForUserRow, error) {
 	row := q.db.QueryRow(ctx, getItemByIDForUser, arg.ID, arg.UserID)
 	var i GetItemByIDForUserRow
 	err := row.Scan(
-		&i.ID,
-		&i.ShortID,
-		&i.SpaceID,
-		&i.SectionID,
-		&i.CreatedBy,
-		&i.Kind,
-		&i.Url,
-		&i.CanonicalUrl,
-		&i.Domain,
-		&i.Title,
-		&i.AiSummary,
-		&i.UserNote,
-		&i.UserNoteEn,
-		&i.Tags,
-		&i.MediaPath,
-		&i.ThumbPath,
-		&i.MediaWidth,
-		&i.MediaHeight,
-		&i.CanvasPlaced,
-		&i.CanvasX,
-		&i.CanvasY,
-		&i.CanvasW,
-		&i.EnrichmentStatus,
-		&i.RawMeta,
-		&i.SearchVector,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.Item.ID,
+		&i.Item.ShortID,
+		&i.Item.SpaceID,
+		&i.Item.SectionID,
+		&i.Item.CreatedBy,
+		&i.Item.Kind,
+		&i.Item.Url,
+		&i.Item.CanonicalUrl,
+		&i.Item.Domain,
+		&i.Item.Title,
+		&i.Item.AiSummary,
+		&i.Item.UserNote,
+		&i.Item.UserNoteEn,
+		&i.Item.Tags,
+		&i.Item.MediaPath,
+		&i.Item.ThumbPath,
+		&i.Item.MediaWidth,
+		&i.Item.MediaHeight,
+		&i.Item.CanvasPlaced,
+		&i.Item.CanvasX,
+		&i.Item.CanvasY,
+		&i.Item.CanvasW,
+		&i.Item.EnrichmentStatus,
+		&i.Item.RawMeta,
+		&i.Item.SearchVector,
+		&i.Item.CreatedAt,
+		&i.Item.UpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -349,68 +296,42 @@ type GetItemByShortIDForUserParams struct {
 }
 
 type GetItemByShortIDForUserRow struct {
-	ID               uuid.UUID     `json:"id"`
-	ShortID          string        `json:"short_id"`
-	SpaceID          uuid.UUID     `json:"space_id"`
-	SectionID        uuid.NullUUID `json:"section_id"`
-	CreatedBy        uuid.UUID     `json:"created_by"`
-	Kind             string        `json:"kind"`
-	Url              *string       `json:"url"`
-	CanonicalUrl     *string       `json:"canonical_url"`
-	Domain           string        `json:"domain"`
-	Title            string        `json:"title"`
-	AiSummary        string        `json:"ai_summary"`
-	UserNote         string        `json:"user_note"`
-	UserNoteEn       string        `json:"user_note_en"`
-	Tags             []string      `json:"tags"`
-	MediaPath        string        `json:"media_path"`
-	ThumbPath        string        `json:"thumb_path"`
-	MediaWidth       int32         `json:"media_width"`
-	MediaHeight      int32         `json:"media_height"`
-	CanvasPlaced     bool          `json:"canvas_placed"`
-	CanvasX          float64       `json:"canvas_x"`
-	CanvasY          float64       `json:"canvas_y"`
-	CanvasW          float64       `json:"canvas_w"`
-	EnrichmentStatus string        `json:"enrichment_status"`
-	RawMeta          []byte        `json:"raw_meta"`
-	SearchVector     interface{}   `json:"search_vector"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	SpaceName        string        `json:"space_name"`
-	SpaceShortID     string        `json:"space_short_id"`
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
 }
 
 func (q *Queries) GetItemByShortIDForUser(ctx context.Context, arg GetItemByShortIDForUserParams) (GetItemByShortIDForUserRow, error) {
 	row := q.db.QueryRow(ctx, getItemByShortIDForUser, arg.ShortID, arg.UserID)
 	var i GetItemByShortIDForUserRow
 	err := row.Scan(
-		&i.ID,
-		&i.ShortID,
-		&i.SpaceID,
-		&i.SectionID,
-		&i.CreatedBy,
-		&i.Kind,
-		&i.Url,
-		&i.CanonicalUrl,
-		&i.Domain,
-		&i.Title,
-		&i.AiSummary,
-		&i.UserNote,
-		&i.UserNoteEn,
-		&i.Tags,
-		&i.MediaPath,
-		&i.ThumbPath,
-		&i.MediaWidth,
-		&i.MediaHeight,
-		&i.CanvasPlaced,
-		&i.CanvasX,
-		&i.CanvasY,
-		&i.CanvasW,
-		&i.EnrichmentStatus,
-		&i.RawMeta,
-		&i.SearchVector,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.Item.ID,
+		&i.Item.ShortID,
+		&i.Item.SpaceID,
+		&i.Item.SectionID,
+		&i.Item.CreatedBy,
+		&i.Item.Kind,
+		&i.Item.Url,
+		&i.Item.CanonicalUrl,
+		&i.Item.Domain,
+		&i.Item.Title,
+		&i.Item.AiSummary,
+		&i.Item.UserNote,
+		&i.Item.UserNoteEn,
+		&i.Item.Tags,
+		&i.Item.MediaPath,
+		&i.Item.ThumbPath,
+		&i.Item.MediaWidth,
+		&i.Item.MediaHeight,
+		&i.Item.CanvasPlaced,
+		&i.Item.CanvasX,
+		&i.Item.CanvasY,
+		&i.Item.CanvasW,
+		&i.Item.EnrichmentStatus,
+		&i.Item.RawMeta,
+		&i.Item.SearchVector,
+		&i.Item.CreatedAt,
+		&i.Item.UpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -431,68 +352,42 @@ type GetItemWritableByUserParams struct {
 }
 
 type GetItemWritableByUserRow struct {
-	ID               uuid.UUID     `json:"id"`
-	ShortID          string        `json:"short_id"`
-	SpaceID          uuid.UUID     `json:"space_id"`
-	SectionID        uuid.NullUUID `json:"section_id"`
-	CreatedBy        uuid.UUID     `json:"created_by"`
-	Kind             string        `json:"kind"`
-	Url              *string       `json:"url"`
-	CanonicalUrl     *string       `json:"canonical_url"`
-	Domain           string        `json:"domain"`
-	Title            string        `json:"title"`
-	AiSummary        string        `json:"ai_summary"`
-	UserNote         string        `json:"user_note"`
-	UserNoteEn       string        `json:"user_note_en"`
-	Tags             []string      `json:"tags"`
-	MediaPath        string        `json:"media_path"`
-	ThumbPath        string        `json:"thumb_path"`
-	MediaWidth       int32         `json:"media_width"`
-	MediaHeight      int32         `json:"media_height"`
-	CanvasPlaced     bool          `json:"canvas_placed"`
-	CanvasX          float64       `json:"canvas_x"`
-	CanvasY          float64       `json:"canvas_y"`
-	CanvasW          float64       `json:"canvas_w"`
-	EnrichmentStatus string        `json:"enrichment_status"`
-	RawMeta          []byte        `json:"raw_meta"`
-	SearchVector     interface{}   `json:"search_vector"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	SpaceName        string        `json:"space_name"`
-	SpaceShortID     string        `json:"space_short_id"`
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
 }
 
 func (q *Queries) GetItemWritableByUser(ctx context.Context, arg GetItemWritableByUserParams) (GetItemWritableByUserRow, error) {
 	row := q.db.QueryRow(ctx, getItemWritableByUser, arg.ID, arg.UserID)
 	var i GetItemWritableByUserRow
 	err := row.Scan(
-		&i.ID,
-		&i.ShortID,
-		&i.SpaceID,
-		&i.SectionID,
-		&i.CreatedBy,
-		&i.Kind,
-		&i.Url,
-		&i.CanonicalUrl,
-		&i.Domain,
-		&i.Title,
-		&i.AiSummary,
-		&i.UserNote,
-		&i.UserNoteEn,
-		&i.Tags,
-		&i.MediaPath,
-		&i.ThumbPath,
-		&i.MediaWidth,
-		&i.MediaHeight,
-		&i.CanvasPlaced,
-		&i.CanvasX,
-		&i.CanvasY,
-		&i.CanvasW,
-		&i.EnrichmentStatus,
-		&i.RawMeta,
-		&i.SearchVector,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.Item.ID,
+		&i.Item.ShortID,
+		&i.Item.SpaceID,
+		&i.Item.SectionID,
+		&i.Item.CreatedBy,
+		&i.Item.Kind,
+		&i.Item.Url,
+		&i.Item.CanonicalUrl,
+		&i.Item.Domain,
+		&i.Item.Title,
+		&i.Item.AiSummary,
+		&i.Item.UserNote,
+		&i.Item.UserNoteEn,
+		&i.Item.Tags,
+		&i.Item.MediaPath,
+		&i.Item.ThumbPath,
+		&i.Item.MediaWidth,
+		&i.Item.MediaHeight,
+		&i.Item.CanvasPlaced,
+		&i.Item.CanvasX,
+		&i.Item.CanvasY,
+		&i.Item.CanvasW,
+		&i.Item.EnrichmentStatus,
+		&i.Item.RawMeta,
+		&i.Item.SearchVector,
+		&i.Item.CreatedAt,
+		&i.Item.UpdatedAt,
 		&i.SpaceName,
 		&i.SpaceShortID,
 	)
@@ -548,7 +443,7 @@ WHERE (s.owner_id = $1 OR sm.user_id = $1)
       OR i.title ILIKE '%' || $5 || '%'
       OR i.user_note ILIKE '%' || $5 || '%'
       OR i.domain ILIKE '%' || $5 || '%'
-      OR EXISTS (SELECT 1 FROM unnest(i.tags) t WHERE t ILIKE '%' || $5 || '%')
+      OR immutable_tags_text(i.tags) ILIKE '%' || $5 || '%'
   )
 ORDER BY
   CASE
@@ -572,35 +467,9 @@ type ListItemsParams struct {
 }
 
 type ListItemsRow struct {
-	ID               uuid.UUID     `json:"id"`
-	ShortID          string        `json:"short_id"`
-	SpaceID          uuid.UUID     `json:"space_id"`
-	SectionID        uuid.NullUUID `json:"section_id"`
-	CreatedBy        uuid.UUID     `json:"created_by"`
-	Kind             string        `json:"kind"`
-	Url              *string       `json:"url"`
-	CanonicalUrl     *string       `json:"canonical_url"`
-	Domain           string        `json:"domain"`
-	Title            string        `json:"title"`
-	AiSummary        string        `json:"ai_summary"`
-	UserNote         string        `json:"user_note"`
-	UserNoteEn       string        `json:"user_note_en"`
-	Tags             []string      `json:"tags"`
-	MediaPath        string        `json:"media_path"`
-	ThumbPath        string        `json:"thumb_path"`
-	MediaWidth       int32         `json:"media_width"`
-	MediaHeight      int32         `json:"media_height"`
-	CanvasPlaced     bool          `json:"canvas_placed"`
-	CanvasX          float64       `json:"canvas_x"`
-	CanvasY          float64       `json:"canvas_y"`
-	CanvasW          float64       `json:"canvas_w"`
-	EnrichmentStatus string        `json:"enrichment_status"`
-	RawMeta          []byte        `json:"raw_meta"`
-	SearchVector     interface{}   `json:"search_vector"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	SpaceName        string        `json:"space_name"`
-	SpaceShortID     string        `json:"space_short_id"`
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
 }
 
 func (q *Queries) ListItems(ctx context.Context, arg ListItemsParams) ([]ListItemsRow, error) {
@@ -621,33 +490,33 @@ func (q *Queries) ListItems(ctx context.Context, arg ListItemsParams) ([]ListIte
 	for rows.Next() {
 		var i ListItemsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ShortID,
-			&i.SpaceID,
-			&i.SectionID,
-			&i.CreatedBy,
-			&i.Kind,
-			&i.Url,
-			&i.CanonicalUrl,
-			&i.Domain,
-			&i.Title,
-			&i.AiSummary,
-			&i.UserNote,
-			&i.UserNoteEn,
-			&i.Tags,
-			&i.MediaPath,
-			&i.ThumbPath,
-			&i.MediaWidth,
-			&i.MediaHeight,
-			&i.CanvasPlaced,
-			&i.CanvasX,
-			&i.CanvasY,
-			&i.CanvasW,
-			&i.EnrichmentStatus,
-			&i.RawMeta,
-			&i.SearchVector,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Item.ID,
+			&i.Item.ShortID,
+			&i.Item.SpaceID,
+			&i.Item.SectionID,
+			&i.Item.CreatedBy,
+			&i.Item.Kind,
+			&i.Item.Url,
+			&i.Item.CanonicalUrl,
+			&i.Item.Domain,
+			&i.Item.Title,
+			&i.Item.AiSummary,
+			&i.Item.UserNote,
+			&i.Item.UserNoteEn,
+			&i.Item.Tags,
+			&i.Item.MediaPath,
+			&i.Item.ThumbPath,
+			&i.Item.MediaWidth,
+			&i.Item.MediaHeight,
+			&i.Item.CanvasPlaced,
+			&i.Item.CanvasX,
+			&i.Item.CanvasY,
+			&i.Item.CanvasW,
+			&i.Item.EnrichmentStatus,
+			&i.Item.RawMeta,
+			&i.Item.SearchVector,
+			&i.Item.CreatedAt,
+			&i.Item.UpdatedAt,
 			&i.SpaceName,
 			&i.SpaceShortID,
 		); err != nil {
@@ -677,35 +546,9 @@ type ListItemsBySectionForUserParams struct {
 }
 
 type ListItemsBySectionForUserRow struct {
-	ID               uuid.UUID     `json:"id"`
-	ShortID          string        `json:"short_id"`
-	SpaceID          uuid.UUID     `json:"space_id"`
-	SectionID        uuid.NullUUID `json:"section_id"`
-	CreatedBy        uuid.UUID     `json:"created_by"`
-	Kind             string        `json:"kind"`
-	Url              *string       `json:"url"`
-	CanonicalUrl     *string       `json:"canonical_url"`
-	Domain           string        `json:"domain"`
-	Title            string        `json:"title"`
-	AiSummary        string        `json:"ai_summary"`
-	UserNote         string        `json:"user_note"`
-	UserNoteEn       string        `json:"user_note_en"`
-	Tags             []string      `json:"tags"`
-	MediaPath        string        `json:"media_path"`
-	ThumbPath        string        `json:"thumb_path"`
-	MediaWidth       int32         `json:"media_width"`
-	MediaHeight      int32         `json:"media_height"`
-	CanvasPlaced     bool          `json:"canvas_placed"`
-	CanvasX          float64       `json:"canvas_x"`
-	CanvasY          float64       `json:"canvas_y"`
-	CanvasW          float64       `json:"canvas_w"`
-	EnrichmentStatus string        `json:"enrichment_status"`
-	RawMeta          []byte        `json:"raw_meta"`
-	SearchVector     interface{}   `json:"search_vector"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	SpaceName        string        `json:"space_name"`
-	SpaceShortID     string        `json:"space_short_id"`
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
 }
 
 func (q *Queries) ListItemsBySectionForUser(ctx context.Context, arg ListItemsBySectionForUserParams) ([]ListItemsBySectionForUserRow, error) {
@@ -718,33 +561,33 @@ func (q *Queries) ListItemsBySectionForUser(ctx context.Context, arg ListItemsBy
 	for rows.Next() {
 		var i ListItemsBySectionForUserRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ShortID,
-			&i.SpaceID,
-			&i.SectionID,
-			&i.CreatedBy,
-			&i.Kind,
-			&i.Url,
-			&i.CanonicalUrl,
-			&i.Domain,
-			&i.Title,
-			&i.AiSummary,
-			&i.UserNote,
-			&i.UserNoteEn,
-			&i.Tags,
-			&i.MediaPath,
-			&i.ThumbPath,
-			&i.MediaWidth,
-			&i.MediaHeight,
-			&i.CanvasPlaced,
-			&i.CanvasX,
-			&i.CanvasY,
-			&i.CanvasW,
-			&i.EnrichmentStatus,
-			&i.RawMeta,
-			&i.SearchVector,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.Item.ID,
+			&i.Item.ShortID,
+			&i.Item.SpaceID,
+			&i.Item.SectionID,
+			&i.Item.CreatedBy,
+			&i.Item.Kind,
+			&i.Item.Url,
+			&i.Item.CanonicalUrl,
+			&i.Item.Domain,
+			&i.Item.Title,
+			&i.Item.AiSummary,
+			&i.Item.UserNote,
+			&i.Item.UserNoteEn,
+			&i.Item.Tags,
+			&i.Item.MediaPath,
+			&i.Item.ThumbPath,
+			&i.Item.MediaWidth,
+			&i.Item.MediaHeight,
+			&i.Item.CanvasPlaced,
+			&i.Item.CanvasX,
+			&i.Item.CanvasY,
+			&i.Item.CanvasW,
+			&i.Item.EnrichmentStatus,
+			&i.Item.RawMeta,
+			&i.Item.SearchVector,
+			&i.Item.CreatedAt,
+			&i.Item.UpdatedAt,
 			&i.SpaceName,
 			&i.SpaceShortID,
 		); err != nil {
@@ -947,7 +790,16 @@ SET
         ELSE user_note_en
     END,
     tags = ARRAY(
-        SELECT DISTINCT t FROM unnest(tags || $4::text[]) AS t WHERE t <> ''
+        SELECT t
+        FROM (
+            SELECT t, MIN(ord) AS first_ord
+            FROM unnest(tags || $4::text[]) WITH ORDINALITY AS u(t, ord)
+            WHERE t <> ''
+            GROUP BY t
+            ORDER BY first_ord
+            LIMIT 20
+        ) sub
+        ORDER BY t
     ),
     enrichment_status = $5::text,
     updated_at = NOW()
@@ -975,30 +827,127 @@ func (q *Queries) MergeItemEnrichment(ctx context.Context, arg MergeItemEnrichme
 	return err
 }
 
-const moveItemToSpaceAndSection = `-- name: MoveItemToSpaceAndSection :one
+const moveItemToSpaceForUser = `-- name: MoveItemToSpaceForUser :one
+WITH orig AS (
+    SELECT i.id, i.space_id AS old_space_id
+    FROM items i
+    JOIN spaces s ON s.id = i.space_id
+    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+    WHERE i.id = $3
+      AND (s.owner_id = $2 OR sm.role = 'editor')
+      AND EXISTS (
+          SELECT 1
+          FROM spaces ts
+          LEFT JOIN space_members tsm ON tsm.space_id = ts.id AND tsm.user_id = $2
+          WHERE ts.id = $1
+            AND (ts.owner_id = $2 OR tsm.role = 'editor')
+      )
+    FOR UPDATE OF i
+)
+UPDATE items i
+SET
+    space_id = $1,
+    section_id = NULL,
+    canvas_placed = FALSE,
+    updated_at = NOW()
+FROM orig
+WHERE i.id = orig.id
+RETURNING i.id, orig.old_space_id, i.space_id AS new_space_id
+`
+
+type MoveItemToSpaceForUserParams struct {
+	TargetSpaceID uuid.UUID `json:"target_space_id"`
+	UserID        uuid.UUID `json:"user_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+type MoveItemToSpaceForUserRow struct {
+	ID         uuid.UUID `json:"id"`
+	OldSpaceID uuid.UUID `json:"old_space_id"`
+	NewSpaceID uuid.UUID `json:"new_space_id"`
+}
+
+func (q *Queries) MoveItemToSpaceForUser(ctx context.Context, arg MoveItemToSpaceForUserParams) (MoveItemToSpaceForUserRow, error) {
+	row := q.db.QueryRow(ctx, moveItemToSpaceForUser, arg.TargetSpaceID, arg.UserID, arg.ID)
+	var i MoveItemToSpaceForUserRow
+	err := row.Scan(&i.ID, &i.OldSpaceID, &i.NewSpaceID)
+	return i, err
+}
+
+const reapStuckProcessingItems = `-- name: ReapStuckProcessingItems :execrows
+UPDATE items
+SET enrichment_status = 'pending', updated_at = NOW()
+WHERE enrichment_status = 'processing'
+  AND updated_at < NOW() - INTERVAL '5 minutes'
+`
+
+func (q *Queries) ReapStuckProcessingItems(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, reapStuckProcessingItems)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resetItemEnrichment = `-- name: ResetItemEnrichment :exec
+UPDATE items
+SET enrichment_status = 'pending', updated_at = NOW()
+WHERE id = $1
+`
+
+func (q *Queries) ResetItemEnrichment(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, resetItemEnrichment, id)
+	return err
+}
+
+const updateItem = `-- name: UpdateItem :one
 UPDATE items
 SET
-    space_id = $2,
-    section_id = $3,
-    canvas_placed = $4,
+    space_id = COALESCE($1, space_id),
+    section_id = CASE
+        WHEN $1::uuid IS NOT NULL AND $1::uuid <> space_id THEN NULL
+        ELSE section_id
+    END,
+    canvas_placed = CASE
+        WHEN $1::uuid IS NOT NULL AND $1::uuid <> space_id THEN FALSE
+        ELSE COALESCE($2, canvas_placed)
+    END,
+    title = COALESCE($3, title),
+    user_note = COALESCE($4, user_note),
+    tags = COALESCE($5, tags),
+    canvas_x = COALESCE($6, canvas_x),
+    canvas_y = COALESCE($7, canvas_y),
+    canvas_w = COALESCE($8, canvas_w),
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $9 AND space_id = $10
 RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at
 `
 
-type MoveItemToSpaceAndSectionParams struct {
-	ID           uuid.UUID     `json:"id"`
-	SpaceID      uuid.UUID     `json:"space_id"`
-	SectionID    uuid.NullUUID `json:"section_id"`
-	CanvasPlaced bool          `json:"canvas_placed"`
+type UpdateItemParams struct {
+	SpaceID         uuid.NullUUID `json:"space_id"`
+	CanvasPlaced    *bool         `json:"canvas_placed"`
+	Title           *string       `json:"title"`
+	UserNote        *string       `json:"user_note"`
+	Tags            []string      `json:"tags"`
+	CanvasX         *float64      `json:"canvas_x"`
+	CanvasY         *float64      `json:"canvas_y"`
+	CanvasW         *float64      `json:"canvas_w"`
+	ID              uuid.UUID     `json:"id"`
+	ExpectedSpaceID uuid.UUID     `json:"expected_space_id"`
 }
 
-func (q *Queries) MoveItemToSpaceAndSection(ctx context.Context, arg MoveItemToSpaceAndSectionParams) (Item, error) {
-	row := q.db.QueryRow(ctx, moveItemToSpaceAndSection,
-		arg.ID,
+func (q *Queries) UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, error) {
+	row := q.db.QueryRow(ctx, updateItem,
 		arg.SpaceID,
-		arg.SectionID,
 		arg.CanvasPlaced,
+		arg.Title,
+		arg.UserNote,
+		arg.Tags,
+		arg.CanvasX,
+		arg.CanvasY,
+		arg.CanvasW,
+		arg.ID,
+		arg.ExpectedSpaceID,
 	)
 	var i Item
 	err := row.Scan(
@@ -1033,106 +982,57 @@ func (q *Queries) MoveItemToSpaceAndSection(ctx context.Context, arg MoveItemToS
 	return i, err
 }
 
-const reapStuckProcessingItems = `-- name: ReapStuckProcessingItems :exec
-UPDATE items
-SET enrichment_status = 'pending', updated_at = NOW()
-WHERE enrichment_status = 'processing'
-  AND updated_at < NOW() - INTERVAL '5 minutes'
-`
-
-func (q *Queries) ReapStuckProcessingItems(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, reapStuckProcessingItems)
-	return err
-}
-
-const resetItemEnrichment = `-- name: ResetItemEnrichment :exec
-UPDATE items
-SET enrichment_status = 'pending', updated_at = NOW()
-WHERE id = $1
-`
-
-func (q *Queries) ResetItemEnrichment(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, resetItemEnrichment, id)
-	return err
-}
-
-const updateItem = `-- name: UpdateItem :one
-UPDATE items
+const updateItemCanvasPlacementForUser = `-- name: UpdateItemCanvasPlacementForUser :one
+UPDATE items i
 SET
-    space_id = COALESCE($1, space_id),
-    section_id = CASE
-        WHEN $1::uuid IS NOT NULL AND $1::uuid <> space_id THEN NULL
-        ELSE section_id
-    END,
-    canvas_placed = CASE
-        WHEN $1::uuid IS NOT NULL AND $1::uuid <> space_id THEN FALSE
-        ELSE COALESCE($2, canvas_placed)
-    END,
-    title = COALESCE($3, title),
-    user_note = COALESCE($4, user_note),
-    tags = COALESCE($5, tags),
-    canvas_x = COALESCE($6, canvas_x),
-    canvas_y = COALESCE($7, canvas_y),
-    canvas_w = COALESCE($8, canvas_w),
+    section_id = $1,
+    canvas_placed = $2,
+    canvas_x = $3,
+    canvas_y = $4,
+    canvas_w = $5,
     updated_at = NOW()
-WHERE id = $9
-RETURNING id, short_id, space_id, section_id, created_by, kind, url, canonical_url, domain, title, ai_summary, user_note, user_note_en, tags, media_path, thumb_path, media_width, media_height, canvas_placed, canvas_x, canvas_y, canvas_w, enrichment_status, raw_meta, search_vector, created_at, updated_at
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $7
+WHERE i.id = $6
+  AND s.id = i.space_id
+  AND (s.owner_id = $7 OR sm.role = 'editor')
+  AND (
+      $1::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM sections sec
+          WHERE sec.id = $1::uuid AND sec.space_id = i.space_id
+      )
+  )
+RETURNING i.id, i.space_id
 `
 
-type UpdateItemParams struct {
-	SpaceID      uuid.NullUUID `json:"space_id"`
-	CanvasPlaced *bool         `json:"canvas_placed"`
-	Title        *string       `json:"title"`
-	UserNote     *string       `json:"user_note"`
-	Tags         []string      `json:"tags"`
-	CanvasX      *float64      `json:"canvas_x"`
-	CanvasY      *float64      `json:"canvas_y"`
-	CanvasW      *float64      `json:"canvas_w"`
+type UpdateItemCanvasPlacementForUserParams struct {
+	SectionID    uuid.NullUUID `json:"section_id"`
+	CanvasPlaced bool          `json:"canvas_placed"`
+	CanvasX      float64       `json:"canvas_x"`
+	CanvasY      float64       `json:"canvas_y"`
+	CanvasW      float64       `json:"canvas_w"`
 	ID           uuid.UUID     `json:"id"`
+	UserID       uuid.UUID     `json:"user_id"`
 }
 
-func (q *Queries) UpdateItem(ctx context.Context, arg UpdateItemParams) (Item, error) {
-	row := q.db.QueryRow(ctx, updateItem,
-		arg.SpaceID,
+type UpdateItemCanvasPlacementForUserRow struct {
+	ID      uuid.UUID `json:"id"`
+	SpaceID uuid.UUID `json:"space_id"`
+}
+
+func (q *Queries) UpdateItemCanvasPlacementForUser(ctx context.Context, arg UpdateItemCanvasPlacementForUserParams) (UpdateItemCanvasPlacementForUserRow, error) {
+	row := q.db.QueryRow(ctx, updateItemCanvasPlacementForUser,
+		arg.SectionID,
 		arg.CanvasPlaced,
-		arg.Title,
-		arg.UserNote,
-		arg.Tags,
 		arg.CanvasX,
 		arg.CanvasY,
 		arg.CanvasW,
 		arg.ID,
+		arg.UserID,
 	)
-	var i Item
-	err := row.Scan(
-		&i.ID,
-		&i.ShortID,
-		&i.SpaceID,
-		&i.SectionID,
-		&i.CreatedBy,
-		&i.Kind,
-		&i.Url,
-		&i.CanonicalUrl,
-		&i.Domain,
-		&i.Title,
-		&i.AiSummary,
-		&i.UserNote,
-		&i.UserNoteEn,
-		&i.Tags,
-		&i.MediaPath,
-		&i.ThumbPath,
-		&i.MediaWidth,
-		&i.MediaHeight,
-		&i.CanvasPlaced,
-		&i.CanvasX,
-		&i.CanvasY,
-		&i.CanvasW,
-		&i.EnrichmentStatus,
-		&i.RawMeta,
-		&i.SearchVector,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
+	var i UpdateItemCanvasPlacementForUserRow
+	err := row.Scan(&i.ID, &i.SpaceID)
 	return i, err
 }
 

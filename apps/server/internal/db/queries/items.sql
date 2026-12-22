@@ -15,7 +15,7 @@ INSERT INTO items (
 RETURNING *;
 
 -- name: FindDuplicateByCanonicalURL :one
-SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
@@ -26,21 +26,21 @@ ORDER BY i.created_at DESC
 LIMIT 1;
 
 -- name: GetItemByIDForUser :one
-SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE i.id = $1 AND (s.owner_id = $2 OR sm.user_id = $2);
 
 -- name: GetItemWritableByUser :one
-SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE i.id = $1 AND (s.owner_id = $2 OR sm.role = 'editor');
 
 -- name: GetItemByShortIDForUser :one
-SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
@@ -57,7 +57,7 @@ SELECT EXISTS (
 ) AS allowed;
 
 -- name: ListItems :many
-SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = sqlc.arg('user_id')
@@ -72,7 +72,7 @@ WHERE (s.owner_id = sqlc.arg('user_id') OR sm.user_id = sqlc.arg('user_id'))
       OR i.title ILIKE '%' || sqlc.narg('query') || '%'
       OR i.user_note ILIKE '%' || sqlc.narg('query') || '%'
       OR i.domain ILIKE '%' || sqlc.narg('query') || '%'
-      OR EXISTS (SELECT 1 FROM unnest(i.tags) t WHERE t ILIKE '%' || sqlc.narg('query') || '%')
+      OR immutable_tags_text(i.tags) ILIKE '%' || sqlc.narg('query') || '%'
   )
 ORDER BY
   CASE
@@ -103,7 +103,7 @@ SET
     canvas_y = COALESCE(sqlc.narg('canvas_y'), canvas_y),
     canvas_w = COALESCE(sqlc.narg('canvas_w'), canvas_w),
     updated_at = NOW()
-WHERE id = sqlc.arg('id')
+WHERE id = sqlc.arg('id') AND space_id = sqlc.arg('expected_space_id')
 RETURNING *;
 
 -- name: DeleteItemScoped :execrows
@@ -135,15 +135,55 @@ SET
 WHERE id = $1 AND space_id = $2
 RETURNING *;
 
--- name: MoveItemToSpaceAndSection :one
-UPDATE items
+-- name: UpdateItemCanvasPlacementForUser :one
+UPDATE items i
 SET
-    space_id = $2,
-    section_id = $3,
-    canvas_placed = $4,
+    section_id = sqlc.narg('section_id'),
+    canvas_placed = sqlc.arg('canvas_placed'),
+    canvas_x = sqlc.arg('canvas_x'),
+    canvas_y = sqlc.arg('canvas_y'),
+    canvas_w = sqlc.arg('canvas_w'),
     updated_at = NOW()
-WHERE id = $1
-RETURNING *;
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = sqlc.arg('user_id')
+WHERE i.id = sqlc.arg('id')
+  AND s.id = i.space_id
+  AND (s.owner_id = sqlc.arg('user_id') OR sm.role = 'editor')
+  AND (
+      sqlc.narg('section_id')::uuid IS NULL
+      OR EXISTS (
+          SELECT 1 FROM sections sec
+          WHERE sec.id = sqlc.narg('section_id')::uuid AND sec.space_id = i.space_id
+      )
+  )
+RETURNING i.id, i.space_id;
+
+-- name: MoveItemToSpaceForUser :one
+WITH orig AS (
+    SELECT i.id, i.space_id AS old_space_id
+    FROM items i
+    JOIN spaces s ON s.id = i.space_id
+    LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = sqlc.arg('user_id')
+    WHERE i.id = sqlc.arg('id')
+      AND (s.owner_id = sqlc.arg('user_id') OR sm.role = 'editor')
+      AND EXISTS (
+          SELECT 1
+          FROM spaces ts
+          LEFT JOIN space_members tsm ON tsm.space_id = ts.id AND tsm.user_id = sqlc.arg('user_id')
+          WHERE ts.id = sqlc.arg('target_space_id')
+            AND (ts.owner_id = sqlc.arg('user_id') OR tsm.role = 'editor')
+      )
+    FOR UPDATE OF i
+)
+UPDATE items i
+SET
+    space_id = sqlc.arg('target_space_id'),
+    section_id = NULL,
+    canvas_placed = FALSE,
+    updated_at = NOW()
+FROM orig
+WHERE i.id = orig.id
+RETURNING i.id, orig.old_space_id, i.space_id AS new_space_id;
 
 -- name: ListPendingEnrichmentForNextUser :many
 WITH next_owner AS (
@@ -160,7 +200,7 @@ WHERE i.enrichment_status = 'pending'
 ORDER BY i.created_at ASC
 LIMIT $1;
 
--- name: ReapStuckProcessingItems :exec
+-- name: ReapStuckProcessingItems :execrows
 UPDATE items
 SET enrichment_status = 'pending', updated_at = NOW()
 WHERE enrichment_status = 'processing'
@@ -190,7 +230,16 @@ SET
         ELSE user_note_en
     END,
     tags = ARRAY(
-        SELECT DISTINCT t FROM unnest(tags || sqlc.arg('tags')::text[]) AS t WHERE t <> ''
+        SELECT t
+        FROM (
+            SELECT t, MIN(ord) AS first_ord
+            FROM unnest(tags || sqlc.arg('tags')::text[]) WITH ORDINALITY AS u(t, ord)
+            WHERE t <> ''
+            GROUP BY t
+            ORDER BY first_ord
+            LIMIT 20
+        ) sub
+        ORDER BY t
     ),
     enrichment_status = sqlc.arg('enrichment_status')::text,
     updated_at = NOW()
@@ -208,7 +257,7 @@ ORDER BY created_at DESC
 LIMIT 200;
 
 -- name: ListItemsBySectionForUser :many
-SELECT i.*, s.name AS space_name, s.short_id AS space_short_id
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
 FROM items i
 JOIN spaces s ON s.id = i.space_id
 LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2

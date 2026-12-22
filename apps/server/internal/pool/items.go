@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/shared-pool/server/internal/ai"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
@@ -63,6 +65,7 @@ type IngestImageInput struct {
 	UserNote      string
 	Tags          []string
 	CaptionURL    string
+	Force         bool
 	RawMeta       []byte
 	Body          io.Reader
 }
@@ -80,11 +83,29 @@ type UpdateItemInput struct {
 	CanvasW      *float64
 }
 
+func stripPoolPrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "pool:") {
+		return trimmed[5:]
+	}
+	return trimmed
+}
+
 func (s *Service) ListItems(ctx context.Context, f ListItemsFilter) ([]db.ListItemsRow, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 60
+	} else if limit > 200 {
+		limit = 200
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
 	params := db.ListItemsParams{
 		UserID:      f.UserID,
-		LimitCount:  f.Limit,
-		OffsetCount: f.Offset,
+		LimitCount:  limit,
+		OffsetCount: offset,
 	}
 	if f.SpaceID != nil && *f.SpaceID != uuid.Nil {
 		params.SpaceID = uuid.NullUUID{UUID: *f.SpaceID, Valid: true}
@@ -92,7 +113,7 @@ func (s *Service) ListItems(ctx context.Context, f ListItemsFilter) ([]db.ListIt
 	if k := strings.TrimSpace(f.Kind); k != "" {
 		params.Kind = &k
 	}
-	if t := sanitizeTag(f.Tag); t != "" {
+	if t := ai.SanitizeTag(f.Tag); t != "" {
 		params.Tag = &t
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
@@ -103,12 +124,12 @@ func (s *Service) ListItems(ctx context.Context, f ListItemsFilter) ([]db.ListIt
 
 func (s *Service) GetItemByRef(ctx context.Context, userID uuid.UUID, rawRef string) (*ItemRecord, error) {
 	ref := strings.TrimSpace(rawRef)
-	cleaned := strings.TrimPrefix(ref, "pool:")
+	cleaned := stripPoolPrefix(ref)
 
 	if uid, err := uuid.Parse(cleaned); err == nil {
 		row, err := s.Queries.GetItemByIDForUser(ctx, db.GetItemByIDForUserParams{ID: uid, UserID: userID})
 		if err == nil {
-			return &ItemRecord{Item: byIDRowToItem(row), SpaceName: row.SpaceName, SpaceShortID: row.SpaceShortID}, nil
+			return &ItemRecord{Item: row.Item, SpaceName: row.SpaceName, SpaceShortID: row.SpaceShortID}, nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -116,60 +137,75 @@ func (s *Service) GetItemByRef(ctx context.Context, userID uuid.UUID, rawRef str
 	}
 
 	if row, err := s.Queries.GetItemByShortIDForUser(ctx, db.GetItemByShortIDForUserParams{ShortID: cleaned, UserID: userID}); err == nil {
-		return &ItemRecord{Item: byShortIDRowToItem(row), SpaceName: row.SpaceName, SpaceShortID: row.SpaceShortID}, nil
+		return &ItemRecord{Item: row.Item, SpaceName: row.SpaceName, SpaceShortID: row.SpaceShortID}, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 
-	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+	lower := strings.ToLower(ref)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		if _, canon, _, err := extract.CanonicalizeURL(ref); err == nil {
-			if row, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
+			row, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
 				UserID:       userID,
 				CanonicalUrl: &canon,
-			}); err == nil {
-				return &ItemRecord{Item: duplicateRowToItem(row), SpaceName: row.SpaceName, SpaceShortID: row.SpaceShortID}, nil
+			})
+			if err == nil {
+				return &ItemRecord{Item: row.Item, SpaceName: row.SpaceName, SpaceShortID: row.SpaceShortID}, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
 			}
 		}
 	}
 	return nil, ErrNotFound
 }
 
-// IngestURL extracts metadata, checks for canonical duplicates (unless Force),
-// downloads/transcodes the preview image, persists the item, wakes AI enrichment, and emits SSE.
+// IngestURL checks for canonical duplicates (unless Force) before hitting the network,
+// extracts metadata, downloads/transcodes the preview image, persists the item, wakes AI enrichment, and emits SSE.
 func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResult, error) {
-	extracted, err := s.Extractor.Extract(ctx, in.RawURL)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid url: %v", ErrInvalidInput, err)
-	}
-
-	if !in.Force {
-		canon := extracted.CanonicalURL
-		if existing, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
+	if _, preCanon, _, cErr := extract.CanonicalizeURL(in.RawURL); cErr != nil {
+		return nil, fmt.Errorf("%w: invalid url: %v", ErrInvalidInput, cErr)
+	} else if !in.Force {
+		existing, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
 			UserID:       in.UserID,
-			CanonicalUrl: &canon,
-		}); err == nil {
+			CanonicalUrl: &preCanon,
+		})
+		if err == nil {
 			return &IngestResult{
-				Item:         duplicateRowToItem(existing),
+				Item:         existing.Item,
 				SpaceName:    existing.SpaceName,
 				SpaceShortID: existing.SpaceShortID,
 				Duplicate:    true,
 			}, nil
 		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("check duplicate: %w", err)
+		}
+	}
+
+	extracted, err := s.Extractor.Extract(ctx, in.RawURL)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid url: %v", ErrInvalidInput, err)
 	}
 
 	sid := shortid.New(6)
 	mediaKey := shortid.New(16)
 	var mediaPath, thumbPath string
 	var mediaW, mediaH int32
-	if extracted.ImageURL != "" {
-		if rc, err := s.Extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL); err == nil {
-			if stored, err := s.Media.SaveImage(mediaKey, rc); err == nil {
+	if extracted.ImageURL != "" && s.Media != nil {
+		rc, dlErr := s.Extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL)
+		if dlErr != nil {
+			slog.Warn("download preview image failed", "url", extracted.URL, "err", dlErr)
+		} else {
+			if stored, saveErr := s.Media.SaveImage(mediaKey, rc); saveErr != nil {
+				slog.Warn("save preview image failed", "url", extracted.URL, "err", saveErr)
+			} else {
 				mediaPath = stored.MediaPath
 				thumbPath = stored.ThumbPath
 				mediaW = int32(stored.Width)
 				mediaH = int32(stored.Height)
 			}
-			rc.Close()
+			_ = rc.Close()
 		}
 	}
 
@@ -186,7 +222,7 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 	urlPtr := &extracted.URL
 	canonPtr := &extracted.CanonicalURL
 
-	created, sid, err := createItemWithRetry(ctx, s.Queries, db.CreateItemParams{
+	created, _, err := createItemWithRetry(ctx, s.Queries, db.CreateItemParams{
 		SpaceID:          in.SpaceID,
 		CreatedBy:        in.UserID,
 		Kind:             extracted.Kind,
@@ -212,7 +248,6 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 		}
 		return nil, fmt.Errorf("create item: %w", err)
 	}
-	_ = sid
 
 	if s.AI != nil {
 		s.AI.Wake()
@@ -253,18 +288,39 @@ func createItemWithRetry(ctx context.Context, q *db.Queries, params db.CreateIte
 // IngestImage validates and stores an uploaded/forwarded image, creates the item,
 // triggers background AI enrichment, and emits SSE.
 func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*IngestResult, error) {
-	sid := shortid.New(6)
-	stored, err := s.Media.SaveImage(shortid.New(16), in.Body)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid image: %v", ErrInvalidInput, err)
+	if s.Media == nil {
+		return nil, fmt.Errorf("%w: media store unavailable", ErrUnavailable)
 	}
 
 	var urlPtr, canonPtr *string
 	if strings.TrimSpace(in.CaptionURL) != "" {
 		if norm, canon, _, uErr := extract.CanonicalizeURL(in.CaptionURL); uErr == nil {
+			if !in.Force {
+				existing, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
+					UserID:       in.UserID,
+					CanonicalUrl: &canon,
+				})
+				if err == nil {
+					return &IngestResult{
+						Item:         existing.Item,
+						SpaceName:    existing.SpaceName,
+						SpaceShortID: existing.SpaceShortID,
+						Duplicate:    true,
+					}, nil
+				}
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return nil, fmt.Errorf("check duplicate: %w", err)
+				}
+			}
 			urlPtr = &norm
 			canonPtr = &canon
 		}
+	}
+
+	sid := shortid.New(6)
+	stored, err := s.Media.SaveImage(shortid.New(16), in.Body)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid image: %v", ErrInvalidInput, err)
 	}
 
 	title := strings.TrimSpace(in.Title)
@@ -299,9 +355,7 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 		RawMeta:          rawMeta,
 	}, sid)
 	if err != nil {
-		if s.Media != nil {
-			s.Media.Delete(stored.MediaPath, stored.ThumbPath)
-		}
+		s.Media.Delete(stored.MediaPath, stored.ThumbPath)
 		return nil, fmt.Errorf("create image item: %w", err)
 	}
 
@@ -324,24 +378,39 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemRecord, error) {
 	existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: in.ItemID, UserID: in.UserID})
 	if err != nil {
-		return nil, ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
 	}
 
+	titlePtr := in.Title
+	if titlePtr != nil {
+		trimmed := strings.TrimSpace(*titlePtr)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: title cannot be empty", ErrInvalidInput)
+		}
+		titlePtr = &trimmed
+	}
 	params := db.UpdateItemParams{
-		ID:           existing.ID,
-		Title:        in.Title,
-		UserNote:     in.UserNote,
-		CanvasPlaced: in.CanvasPlaced,
-		CanvasX:      in.CanvasX,
-		CanvasY:      in.CanvasY,
-		CanvasW:      in.CanvasW,
+		ID:              existing.Item.ID,
+		ExpectedSpaceID: existing.Item.SpaceID,
+		Title:           titlePtr,
+		UserNote:        in.UserNote,
+		CanvasPlaced:    in.CanvasPlaced,
+		CanvasX:         in.CanvasX,
+		CanvasY:         in.CanvasY,
+		CanvasW:         in.CanvasW,
 	}
 	spaceName := existing.SpaceName
 	spaceShortID := existing.SpaceShortID
 	if in.SpaceID != nil {
-		sp, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: *in.SpaceID, UserID: in.UserID})
+		sp, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: *in.SpaceID, UserID: in.UserID})
 		if err != nil {
-			return nil, fmt.Errorf("%w: target space not found or read-only", ErrNotFound)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("%w: target space not found or read-only", ErrNotFound)
+			}
+			return nil, err
 		}
 		params.SpaceID = uuid.NullUUID{UUID: sp.ID, Valid: true}
 		spaceName = sp.Name
@@ -353,6 +422,9 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 
 	updated, err := s.Queries.UpdateItem(ctx, params)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, err
 	}
 
@@ -361,10 +433,10 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 		SpaceID: updated.SpaceID.String(),
 		ItemID:  updated.ID.String(),
 	})
-	if updated.SpaceID != existing.SpaceID {
-		s.publishSpaceEvent(ctx, existing.SpaceID, in.UserID, events.Event{
+	if updated.SpaceID != existing.Item.SpaceID {
+		s.publishSpaceEvent(ctx, existing.Item.SpaceID, in.UserID, events.Event{
 			Topic:   events.TopicItemsChanged,
-			SpaceID: existing.SpaceID.String(),
+			SpaceID: existing.Item.SpaceID.String(),
 			ItemID:  updated.ID.String(),
 		})
 	}
@@ -380,7 +452,7 @@ func (s *Service) DeleteItem(ctx context.Context, userID, itemID uuid.UUID) erro
 		}
 		return err
 	}
-	deleted, err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{ID: existing.ID, SpaceID: existing.SpaceID})
+	deleted, err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{ID: existing.Item.ID, SpaceID: existing.Item.SpaceID})
 	if err != nil {
 		return err
 	}
@@ -388,19 +460,19 @@ func (s *Service) DeleteItem(ctx context.Context, userID, itemID uuid.UUID) erro
 		return ErrNotFound
 	}
 	if s.Media != nil {
-		s.Media.Delete(existing.MediaPath, existing.ThumbPath)
+		s.Media.Delete(existing.Item.MediaPath, existing.Item.ThumbPath)
 	}
-	s.publishSpaceEvent(ctx, existing.SpaceID, userID, events.Event{
+	s.publishSpaceEvent(ctx, existing.Item.SpaceID, userID, events.Event{
 		Topic:   events.TopicItemsChanged,
-		SpaceID: existing.SpaceID.String(),
-		ItemID:  existing.ID.String(),
+		SpaceID: existing.Item.SpaceID.String(),
+		ItemID:  existing.Item.ID.String(),
 	})
 	return nil
 }
 
 func (s *Service) DeleteItemByShortID(ctx context.Context, userID uuid.UUID, shortID string) (string, error) {
 	item, err := s.Queries.GetItemByShortIDForUser(ctx, db.GetItemByShortIDForUserParams{
-		ShortID: strings.TrimPrefix(strings.TrimSpace(shortID), "pool:"),
+		ShortID: stripPoolPrefix(shortID),
 		UserID:  userID,
 	})
 	if err != nil {
@@ -410,7 +482,7 @@ func (s *Service) DeleteItemByShortID(ctx context.Context, userID uuid.UUID, sho
 		return "", err
 	}
 	writable, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{
-		ID:     item.ID,
+		ID:     item.Item.ID,
 		UserID: userID,
 	})
 	if err != nil {
@@ -420,8 +492,8 @@ func (s *Service) DeleteItemByShortID(ctx context.Context, userID uuid.UUID, sho
 		return "", err
 	}
 	deleted, err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{
-		ID:      writable.ID,
-		SpaceID: writable.SpaceID,
+		ID:      writable.Item.ID,
+		SpaceID: writable.Item.SpaceID,
 	})
 	if err != nil {
 		return "", err
@@ -430,14 +502,14 @@ func (s *Service) DeleteItemByShortID(ctx context.Context, userID uuid.UUID, sho
 		return "", ErrNotFound
 	}
 	if s.Media != nil {
-		s.Media.Delete(writable.MediaPath, writable.ThumbPath)
+		s.Media.Delete(writable.Item.MediaPath, writable.Item.ThumbPath)
 	}
-	s.publishSpaceEvent(ctx, writable.SpaceID, userID, events.Event{
+	s.publishSpaceEvent(ctx, writable.Item.SpaceID, userID, events.Event{
 		Topic:   events.TopicItemsChanged,
-		SpaceID: writable.SpaceID.String(),
-		ItemID:  writable.ID.String(),
+		SpaceID: writable.Item.SpaceID.String(),
+		ItemID:  writable.Item.ID.String(),
 	})
-	return item.ShortID, nil
+	return item.Item.ShortID, nil
 }
 
 func (s *Service) ListTags(ctx context.Context, userID uuid.UUID, spaceID *uuid.UUID) ([]db.ListTagsForUserRow, error) {
@@ -451,57 +523,21 @@ func (s *Service) ListTags(ctx context.Context, userID uuid.UUID, spaceID *uuid.
 func (s *Service) ReEnrichItem(ctx context.Context, userID, itemID uuid.UUID) error {
 	existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: itemID, UserID: userID})
 	if err != nil {
-		return ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
 	}
-	if err := s.Queries.ResetItemEnrichment(ctx, existing.ID); err != nil {
+	if err := s.Queries.ResetItemEnrichment(ctx, existing.Item.ID); err != nil {
 		return err
 	}
 	if s.AI != nil {
 		s.AI.Wake()
 	}
-	s.publishSpaceEvent(ctx, existing.SpaceID, userID, events.Event{
+	s.publishSpaceEvent(ctx, existing.Item.SpaceID, userID, events.Event{
 		Topic:   events.TopicItemsChanged,
-		SpaceID: existing.SpaceID.String(),
-		ItemID:  existing.ID.String(),
+		SpaceID: existing.Item.SpaceID.String(),
+		ItemID:  existing.Item.ID.String(),
 	})
 	return nil
-}
-
-func duplicateRowToItem(r db.FindDuplicateByCanonicalURLRow) db.Item {
-	return db.Item{
-		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
-		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,
-		Domain: r.Domain, Title: r.Title, AiSummary: r.AiSummary, UserNote: r.UserNote,
-		UserNoteEn: r.UserNoteEn, Tags: r.Tags, MediaPath: r.MediaPath, ThumbPath: r.ThumbPath,
-		MediaWidth: r.MediaWidth, MediaHeight: r.MediaHeight, CanvasPlaced: r.CanvasPlaced,
-		CanvasX: r.CanvasX, CanvasY: r.CanvasY, CanvasW: r.CanvasW,
-		EnrichmentStatus: r.EnrichmentStatus, RawMeta: r.RawMeta,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
-}
-
-func byIDRowToItem(r db.GetItemByIDForUserRow) db.Item {
-	return db.Item{
-		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
-		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,
-		Domain: r.Domain, Title: r.Title, AiSummary: r.AiSummary, UserNote: r.UserNote,
-		UserNoteEn: r.UserNoteEn, Tags: r.Tags, MediaPath: r.MediaPath, ThumbPath: r.ThumbPath,
-		MediaWidth: r.MediaWidth, MediaHeight: r.MediaHeight, CanvasPlaced: r.CanvasPlaced,
-		CanvasX: r.CanvasX, CanvasY: r.CanvasY, CanvasW: r.CanvasW,
-		EnrichmentStatus: r.EnrichmentStatus, RawMeta: r.RawMeta,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
-}
-
-func byShortIDRowToItem(r db.GetItemByShortIDForUserRow) db.Item {
-	return db.Item{
-		ID: r.ID, ShortID: r.ShortID, SpaceID: r.SpaceID, SectionID: r.SectionID,
-		CreatedBy: r.CreatedBy, Kind: r.Kind, Url: r.Url, CanonicalUrl: r.CanonicalUrl,
-		Domain: r.Domain, Title: r.Title, AiSummary: r.AiSummary, UserNote: r.UserNote,
-		UserNoteEn: r.UserNoteEn, Tags: r.Tags, MediaPath: r.MediaPath, ThumbPath: r.ThumbPath,
-		MediaWidth: r.MediaWidth, MediaHeight: r.MediaHeight, CanvasPlaced: r.CanvasPlaced,
-		CanvasX: r.CanvasX, CanvasY: r.CanvasY, CanvasW: r.CanvasW,
-		EnrichmentStatus: r.EnrichmentStatus, RawMeta: r.RawMeta,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
 }

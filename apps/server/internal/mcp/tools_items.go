@@ -2,7 +2,9 @@ package poolmcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -42,7 +44,11 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		}
 		rec, err := deps.PoolSvc.GetItemByRef(ctx, u.ID, in.Ref)
 		if err != nil {
-			return nil, nil, fmt.Errorf("item %q not found", in.Ref)
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, nil, fmt.Errorf("item %q not found", in.Ref)
+			}
+			slog.Error("mcp get_item failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		content := []mcp.Content{&mcp.TextContent{Text: formatItemSummary(rec.Item, rec.SpaceName)}}
@@ -67,11 +73,15 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		if spName := strings.TrimSpace(in.Space); spName != "" {
 			sp, err := deps.PoolSvc.ResolveSpaceByRef(ctx, u.ID, spName)
 			if err != nil {
-				return jsonTextResult(map[string]any{
-					"count":   0,
-					"results": []any{},
-					"note":    fmt.Sprintf("space %q not found", spName),
-				}), nil, nil
+				if errors.Is(err, pool.ErrNotFound) {
+					return jsonTextResult(map[string]any{
+						"count":   0,
+						"results": []any{},
+						"note":    fmt.Sprintf("space %q not found", spName),
+					}), nil, nil
+				}
+				slog.Error("mcp search_items resolve space failed", "err", err)
+				return nil, nil, errors.New("internal error")
 			}
 			spacePtr = &sp.ID
 		}
@@ -86,22 +96,23 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			Offset:  0,
 		})
 		if err != nil {
-			return nil, nil, err
+			slog.Error("mcp search_items failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		results := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
 			results = append(results, map[string]any{
-				"ref_tag":      "pool:" + r.ShortID,
-				"title":        r.Title,
+				"ref_tag":      "pool:" + r.Item.ShortID,
+				"title":        r.Item.Title,
 				"space":        r.SpaceName,
-				"kind":         r.Kind,
-				"domain":       r.Domain,
-				"url":          r.Url,
-				"tags":         r.Tags,
-				"user_note":    r.UserNote,
-				"user_note_en": r.UserNoteEn,
-				"has_image":    r.ThumbPath != "" || r.MediaPath != "",
+				"kind":         r.Item.Kind,
+				"domain":       r.Item.Domain,
+				"url":          r.Item.Url,
+				"tags":         r.Item.Tags,
+				"user_note":    r.Item.UserNote,
+				"user_note_en": r.Item.UserNoteEn,
+				"has_image":    r.Item.ThumbPath != "" || r.Item.MediaPath != "",
 			})
 		}
 		return jsonTextResult(map[string]any{"count": len(results), "results": results}), nil, nil
@@ -117,7 +128,11 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		}
 		sp, err := deps.PoolSvc.ResolveWritableSpaceByRef(ctx, u.ID, in.Space)
 		if err != nil {
-			return nil, nil, err
+			if errors.Is(err, pool.ErrNotFound) || errors.Is(err, pool.ErrForbidden) {
+				return nil, nil, err
+			}
+			slog.Error("mcp save_item resolve space failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		res, err := deps.PoolSvc.IngestURL(ctx, pool.IngestURLInput{
@@ -130,7 +145,11 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			Tags:         in.Tags,
 		})
 		if err != nil {
-			return nil, nil, err
+			if errors.Is(err, pool.ErrInvalidInput) {
+				return nil, nil, errors.New("invalid or blocked URL")
+			}
+			slog.Error("mcp save_item ingest failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 		if res.Duplicate {
 			return jsonTextResult(map[string]any{

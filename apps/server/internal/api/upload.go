@@ -1,56 +1,84 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 	"github.com/shared-pool/server/internal/auth"
 	"github.com/shared-pool/server/internal/pool"
 )
 
-// registerUploadHandler handles multipart image/screenshot uploads (Ctrl+V, drag-and-drop).
-func (s *Server) registerUploadHandler(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/v1/items/upload", func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+const MaxUploadBodyBytes = 26 << 20
+
+type uploadItemForm struct {
+	File     huma.FormFile `form:"file" contentType:"image/*" required:"true"`
+	SpaceID  string        `form:"space_id" required:"false" maxLength:"64"`
+	Title    string        `form:"title" required:"false" maxLength:"300"`
+	UserNote string        `form:"user_note" required:"false" maxLength:"4000"`
+	Tags     string        `form:"tags" required:"false" maxLength:"1000"`
+}
+
+type UploadItemInput struct {
+	RawBody huma.MultipartFormFiles[uploadItemForm]
+}
+
+type UploadItemOutput struct {
+	Status int
+	Body   struct {
+		Item ItemDTO `json:"item"`
+	}
+}
+
+// registerUpload handles multipart image/screenshot uploads (Ctrl+V, drag-and-drop) via Huma/OpenAPI.
+func (s *Server) registerUpload(api huma.API, itemsLimiter *auth.IPRateLimiter) {
+	huma.Register(api, huma.Operation{
+		OperationID:   "upload-item-image",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/items/upload",
+		DefaultStatus: http.StatusCreated,
+		MaxBodyBytes:  MaxUploadBodyBytes,
+		Tags:          []string{"Items"},
+	}, func(ctx context.Context, input *UploadItemInput) (*UploadItemOutput, error) {
+		if input.RawBody.Form != nil {
+			defer func() { _ = input.RawBody.Form.RemoveAll() }()
+		}
+		data := input.RawBody.Data()
+		if data != nil && data.File.File != nil {
+			defer data.File.Close()
+		}
 		u, err := auth.RequireUser(ctx)
 		if err != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"detail": "authentication required"})
-			return
+			return nil, huma.Error401Unauthorized("authentication required")
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 26<<20)
-		if err := r.ParseMultipartForm(25 << 20); err != nil {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"detail": "file too large or invalid multipart form"})
-			return
+		if itemsLimiter != nil && !itemsLimiter.AllowKey("item:"+u.ID.String()) {
+			return nil, huma.Error429TooManyRequests("too many item requests, try again shortly")
 		}
-		defer func() {
-			if r.MultipartForm != nil {
-				_ = r.MultipartForm.RemoveAll()
-			}
-		}()
-
-		file, header, err := r.FormFile("file")
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"detail": "missing file field"})
-			return
+		if data == nil || !data.File.IsSet || data.File.File == nil {
+			return nil, huma.Error400BadRequest("missing file field")
 		}
-		defer file.Close()
 
 		var spacePtr *uuid.UUID
-		if sidStr := strings.TrimSpace(r.FormValue("space_id")); sidStr != "" {
-			if parsed, err := uuid.Parse(sidStr); err == nil {
-				spacePtr = &parsed
+		if sidStr := strings.TrimSpace(data.SpaceID); sidStr != "" {
+			parsed, parseErr := uuid.Parse(sidStr)
+			if parseErr != nil {
+				return nil, huma.Error400BadRequest("invalid space_id")
 			}
+			spacePtr = &parsed
 		}
 		sp, err := s.PoolSvc.ResolveWritableSpace(ctx, u.ID, spacePtr)
 		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"detail": "target space not found"})
-			return
+			if errors.Is(err, pool.ErrNotFound) {
+				return nil, huma.Error404NotFound("target space not found")
+			}
+			return nil, internalErr("resolve upload space", err)
 		}
 
 		var tags []string
-		if rawTags := strings.TrimSpace(r.FormValue("tags")); rawTags != "" {
+		if rawTags := strings.TrimSpace(data.Tags); rawTags != "" {
 			tags = strings.Split(rawTags, ",")
 		}
 
@@ -60,25 +88,24 @@ func (s *Server) registerUploadHandler(mux *http.ServeMux) {
 			SpaceName:     sp.Name,
 			SpaceShortID:  sp.ShortID,
 			Domain:        "upload",
-			Title:         r.FormValue("title"),
-			FallbackTitle: header.Filename,
-			UserNote:      r.FormValue("user_note"),
+			Title:         data.Title,
+			FallbackTitle: data.File.Filename,
+			UserNote:      data.UserNote,
 			Tags:          tags,
-			Body:          file,
+			Body:          data.File,
 		})
 		if err != nil {
-			status := http.StatusInternalServerError
-			detail := "failed to save item"
 			if errors.Is(err, pool.ErrInvalidInput) {
-				status = http.StatusBadRequest
-				detail = "unsupported or invalid image"
+				return nil, huma.Error400BadRequest("unsupported or invalid image")
 			}
-			writeJSON(w, status, map[string]string{"detail": detail})
-			return
+			if errors.Is(err, pool.ErrUnavailable) {
+				return nil, unavailErr("upload media store unavailable", err)
+			}
+			return nil, internalErr("save uploaded item", err)
 		}
 
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"item": toItemDTO(res.Item, res.SpaceName, res.SpaceShortID),
-		})
+		out := &UploadItemOutput{Status: http.StatusCreated}
+		out.Body.Item = toItemDTO(res.Item, res.SpaceName, res.SpaceShortID)
+		return out, nil
 	})
 }

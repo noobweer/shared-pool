@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shared-pool/server/internal/api"
 	"github.com/shared-pool/server/internal/auth"
 	dbqueries "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/media"
@@ -114,16 +115,16 @@ func mediaHandler(queries *dbqueries.Queries, mediaStore *media.Store) http.Hand
 			http.NotFound(w, r)
 			return
 		}
+		abs, err := mediaStore.SafeAbsPath(rel)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
 		allowed, err := queries.CanUserAccessMediaPath(r.Context(), dbqueries.CanUserAccessMediaPathParams{
 			UserID:    u.ID,
 			MediaPath: rel,
 		})
 		if err != nil || !allowed {
-			http.NotFound(w, r)
-			return
-		}
-		abs, err := mediaStore.SafeAbsPath(rel)
-		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -149,6 +150,9 @@ func withHTTPDeadlines(next http.Handler) http.Handler {
 			}
 			_ = rc.SetReadDeadline(time.Now().Add(deadline))
 			_ = rc.SetWriteDeadline(time.Now().Add(deadline))
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/items/upload" {
+				r.Body = http.MaxBytesReader(w, r.Body, api.MaxUploadBodyBytes)
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -172,6 +176,20 @@ func withAuthRateLimit(limiter *auth.IPRateLimiter, next http.Handler) http.Hand
 func withSessionCSRFGuard(allowedOrigin string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/items/upload" {
+				// Reject unauthenticated uploads BEFORE Huma spills multipart files (>8 KiB) to /tmp.
+				if _, err := auth.RequireUser(r.Context()); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"detail":"authentication required"}`))
+					return
+				}
+				defer func() {
+					if r.MultipartForm != nil {
+						_ = r.MultipartForm.RemoveAll()
+					}
+				}()
+			}
 			if auth.SourceFromContext(r.Context()) == auth.SourceSession {
 				origin := r.Header.Get("Origin")
 				secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))

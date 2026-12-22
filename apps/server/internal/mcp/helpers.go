@@ -2,13 +2,15 @@ package poolmcp
 
 import (
 	"encoding/json"
+	"io"
 	"os"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/media"
 )
+
+const maxMCPImageBytes = 4 << 20
 
 func loadImageContent(store *media.Store, thumbPath, fullPath string) *mcp.ImageContent {
 	if store == nil {
@@ -22,18 +24,16 @@ func loadImageContent(store *media.Store, thumbPath, fullPath string) *mcp.Image
 	if err != nil {
 		return nil
 	}
-	data, err := os.ReadFile(abs)
-	if err != nil || len(data) == 0 {
+	f, err := os.Open(abs)
+	if err != nil {
 		return nil
 	}
-	mime := "image/webp"
-	lower := strings.ToLower(rel)
-	if strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".jpeg") {
-		mime = "image/jpeg"
-	} else if strings.HasSuffix(lower, ".png") {
-		mime = "image/png"
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxMCPImageBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxMCPImageBytes {
+		return nil
 	}
-	return &mcp.ImageContent{Data: data, MIMEType: mime}
+	return &mcp.ImageContent{Data: data, MIMEType: media.ImageMIMEType(rel)}
 }
 
 func formatItemSummary(it db.Item, spaceName string) string {

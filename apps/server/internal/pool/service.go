@@ -3,7 +3,6 @@ package pool
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,7 +15,8 @@ import (
 )
 
 const (
-	maxTagRunes       = 32
+	// ServerVersion is the canonical version shared across HTTP OpenAPI and MCP endpoints.
+	ServerVersion     = "0.3.0"
 	maxTagsPerItem    = 20
 	shortIDMaxRetries = 5
 )
@@ -82,7 +82,7 @@ func NormalizeTags(tags []string) []string {
 	seen := make(map[string]bool, min(len(tags), maxTagsPerItem))
 	out := make([]string, 0, min(len(tags), maxTagsPerItem))
 	for _, t := range tags {
-		c := sanitizeTag(t)
+		c := ai.SanitizeTag(t)
 		if c != "" && !seen[c] {
 			seen[c] = true
 			out = append(out, c)
@@ -92,27 +92,4 @@ func NormalizeTags(tags []string) []string {
 		}
 	}
 	return out
-}
-
-func sanitizeTag(raw string) string {
-	s := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "#"))
-	var b strings.Builder
-	b.Grow(min(len(s), maxTagRunes))
-	prevDash := false
-	for _, r := range s {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			b.WriteRune(r)
-			prevDash = false
-		case r == '-' || r == '_' || r == ' ':
-			if b.Len() > 0 && !prevDash {
-				b.WriteByte('-')
-				prevDash = true
-			}
-		}
-		if b.Len() >= maxTagRunes {
-			break
-		}
-	}
-	return strings.TrimRight(b.String(), "-")
 }

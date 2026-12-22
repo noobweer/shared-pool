@@ -82,7 +82,7 @@ func (s *Service) getClient(ctx context.Context) (*genai.Client, error) {
 	if s.client != nil {
 		return s.client, nil
 	}
-	c, err := genai.NewClient(ctx, &genai.ClientConfig{
+	c, err := genai.NewClient(context.Background(), &genai.ClientConfig{
 		APIKey:  key,
 		Backend: genai.BackendGeminiAPI,
 		HTTPOptions: genai.HTTPOptions{
@@ -103,23 +103,44 @@ func (s *Service) StartWorker(ctx context.Context) {
 		return
 	}
 
-	if s.queries != nil {
-		_ = s.queries.ReapStuckProcessingItems(ctx)
+	reap := func() {
+		if s.queries == nil {
+			return
+		}
+		n, err := s.queries.ReapStuckProcessingItems(ctx)
+		if err != nil {
+			slog.Warn("reap stuck processing items failed", "err", err)
+		} else if n > 0 {
+			slog.Info("reaped stuck processing items", "count", n)
+		}
 	}
 
+	reap()
+
+	var reaperWG sync.WaitGroup
+	reaperWG.Add(1)
+	go func() {
+		defer reaperWG.Done()
+		reaper := time.NewTicker(2 * time.Minute)
+		defer reaper.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-reaper.C:
+				reap()
+			}
+		}
+	}()
+	defer reaperWG.Wait()
+
 	ticker := time.NewTicker(15 * time.Second)
-	reaper := time.NewTicker(2 * time.Minute)
 	defer ticker.Stop()
-	defer reaper.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-reaper.C:
-			if s.queries != nil {
-				_ = s.queries.ReapStuckProcessingItems(ctx)
-			}
 		case <-s.wakeCh:
 			select {
 			case <-ctx.Done():
