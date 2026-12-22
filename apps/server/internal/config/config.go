@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -13,7 +14,6 @@ type Config struct {
 	DatabaseURL          string
 	MediaDir             string
 	PublicBaseURL        string
-	SessionSecret        string
 	WebDistDir           string
 	GeminiAPIKey         string
 	GeminiModel          string
@@ -51,8 +51,7 @@ func Load() Config {
 		Port:                 getEnv("PORT", "8080"),
 		DatabaseURL:          dbURL,
 		MediaDir:             mediaDir,
-		PublicBaseURL:        getEnv("PUBLIC_BASE_URL", "http://localhost:5173"),
-		SessionSecret:        getEnv("SESSION_SECRET", "dev-secret-change-in-production"),
+		PublicBaseURL:        strings.TrimSpace(getEnv("PUBLIC_BASE_URL", "http://localhost:5173")),
 		WebDistDir:           getEnv("WEB_DIST_DIR", ""),
 		GeminiAPIKey:         os.Getenv("GEMINI_API_KEY"),
 		GeminiModel:          getEnv("GEMINI_MODEL", "gemini-flash-lite-latest"),

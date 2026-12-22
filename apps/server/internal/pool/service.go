@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	maxTagRunes    = 32
-	maxTagsPerItem = 20
+	maxTagRunes       = 32
+	maxTagsPerItem    = 20
+	shortIDMaxRetries = 5
 )
 
 var (

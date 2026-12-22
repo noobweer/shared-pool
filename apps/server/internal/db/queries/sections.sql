@@ -43,5 +43,5 @@ SET
 WHERE id = $1 AND space_id = $2
 RETURNING *;
 
--- name: DeleteSectionScoped :exec
+-- name: DeleteSectionScoped :execrows
 DELETE FROM sections WHERE id = $1 AND space_id = $2;

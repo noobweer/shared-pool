@@ -18,6 +18,11 @@ SET display_name = $2, updated_at = NOW()
 WHERE id = $1
 RETURNING *;
 
+-- name: UpdateUserPasswordHash :exec
+UPDATE users
+SET password_hash = $2, updated_at = NOW()
+WHERE id = $1;
+
 -- name: CreateSession :one
 INSERT INTO sessions (token_hash, user_id, expires_at)
 VALUES ($1, $2, $3)
@@ -29,8 +34,8 @@ FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = $1 AND s.expires_at > NOW();
 
--- name: DeleteSession :exec
-DELETE FROM sessions WHERE token_hash = $1;
+-- name: DeleteSession :one
+DELETE FROM sessions WHERE token_hash = $1 RETURNING user_id;
 
 -- name: DeleteExpiredSessions :exec
 DELETE FROM sessions WHERE expires_at <= NOW();
@@ -39,6 +44,10 @@ DELETE FROM sessions WHERE expires_at <= NOW();
 INSERT INTO invites (code, created_by, expires_at)
 VALUES ($1, $2, $3)
 RETURNING *;
+
+-- name: CountActiveInvitesByCreator :one
+SELECT COUNT(*)::int FROM invites
+WHERE created_by = $1 AND used_by IS NULL AND expires_at > NOW();
 
 -- name: CheckInviteValid :one
 SELECT code FROM invites
@@ -70,6 +79,9 @@ INSERT INTO api_tokens (user_id, name, token_hash, prefix)
 VALUES ($1, $2, $3, $4)
 RETURNING *;
 
+-- name: CountAPITokens :one
+SELECT COUNT(*)::int FROM api_tokens WHERE user_id = $1;
+
 -- name: ListAPITokens :many
 SELECT id, user_id, name, prefix, last_used_at, created_at
 FROM api_tokens
@@ -96,8 +108,9 @@ WHERE token_hash = $1
 -- name: GetUserByTelegramID :one
 SELECT * FROM users WHERE telegram_user_id = $1;
 
--- name: LinkTelegramUser :exec
-UPDATE users SET telegram_user_id = $2, updated_at = NOW() WHERE id = $1;
+-- name: LinkTelegramUser :execrows
+UPDATE users SET telegram_user_id = $2, updated_at = NOW()
+WHERE id = $1 AND telegram_user_id IS NULL;
 
 -- name: UnlinkTelegramUser :exec
 UPDATE users SET telegram_user_id = NULL, updated_at = NOW() WHERE id = $1;

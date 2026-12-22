@@ -4,22 +4,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const defaultTelegramAPI = "https://api.telegram.org"
 
+var validTelegramFilePath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+
 // newTelegramHTTPClients builds dedicated HTTP clients with a tuned keep-alive pool:
-// pollClient handles 25s long-polling; apiClient handles fast concurrent sends/edits/deletes
-// without hitting Go's default MaxIdleConnsPerHost=2 bottleneck under 20+ active users.
-func newTelegramHTTPClients() (pollClient, apiClient *http.Client) {
+// pollClient handles 25s long-polling; apiClient handles fast concurrent sends/edits/deletes;
+// mediaClient handles file downloads separately without tying up the poller.
+func newTelegramHTTPClients() (pollClient, apiClient, mediaClient *http.Client) {
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   8 * time.Second,
@@ -32,7 +36,8 @@ func newTelegramHTTPClients() (pollClient, apiClient *http.Client) {
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &http.Client{Transport: transport, Timeout: 40 * time.Second},
-		&http.Client{Transport: transport, Timeout: 12 * time.Second}
+		&http.Client{Transport: transport, Timeout: 12 * time.Second},
+		&http.Client{Transport: transport, Timeout: 25 * time.Second}
 }
 
 func (b *Bot) postJSON(ctx context.Context, method string, payload any) (bool, error) {
@@ -43,12 +48,12 @@ func (b *Bot) postJSON(ctx context.Context, method string, payload any) (bool, e
 	endpoint := fmt.Sprintf("%s/bot%s/%s", b.apiBase, b.token, method)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return false, err
+		return false, errors.New(b.sanitizeErr(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := b.apiClient.Do(req)
 	if err != nil {
-		return false, err
+		return false, errors.New(b.sanitizeErr(err))
 	}
 	defer resp.Body.Close()
 
@@ -58,7 +63,10 @@ func (b *Bot) postJSON(ctx context.Context, method string, payload any) (bool, e
 		Description string `json:"description"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 32*1024)).Decode(&apiResp); err != nil {
-		return resp.StatusCode >= 200 && resp.StatusCode < 300, nil
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return true, nil
+		}
+		return false, fmt.Errorf("telegram %s http %d (non-JSON response)", method, resp.StatusCode)
 	}
 	if !apiResp.OK {
 		return false, fmt.Errorf("telegram %s error %d: %s", method, apiResp.ErrorCode, apiResp.Description)
@@ -90,11 +98,11 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, int, er
 	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&offset=%d&allowed_updates=%s", b.apiBase, b.token, offset, allowed)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errors.New(b.sanitizeErr(err))
 	}
 	resp, err := b.pollClient.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errors.New(b.sanitizeErr(err))
 	}
 	defer resp.Body.Close()
 
@@ -108,7 +116,7 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, int, er
 		Result []tgUpdate `json:"result"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
-		return nil, 0, fmt.Errorf("status %d decode failed: %w", resp.StatusCode, err)
+		return nil, 0, fmt.Errorf("status %d decode failed: %s", resp.StatusCode, b.sanitizeErr(err))
 	}
 	if !payload.OK {
 		return nil, payload.Parameters.RetryAfter, fmt.Errorf("telegram api error %d: %s", payload.ErrorCode, payload.Description)
@@ -119,7 +127,7 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate, int, er
 func (b *Bot) sendHTML(ctx context.Context, chatID, replyToMsgID int64, htmlText string, markup *tgInlineKeyboard) {
 	payload := map[string]any{
 		"chat_id":              chatID,
-		"text":                 truncateRunes(htmlText, 3900),
+		"text":                 htmlText,
 		"parse_mode":           "HTML",
 		"link_preview_options": map[string]bool{"is_disabled": true},
 	}
@@ -141,7 +149,7 @@ func (b *Bot) editHTML(ctx context.Context, chatID, msgID int64, htmlText string
 	payload := map[string]any{
 		"chat_id":              chatID,
 		"message_id":           msgID,
-		"text":                 truncateRunes(htmlText, 3900),
+		"text":                 htmlText,
 		"parse_mode":           "HTML",
 		"link_preview_options": map[string]bool{"is_disabled": true},
 	}
@@ -179,39 +187,57 @@ func (b *Bot) answerCallback(ctx context.Context, callbackID, text string) {
 	if text != "" {
 		payload["text"] = truncateRunes(text, 180)
 	}
-	_, _ = b.postJSON(ctx, "answerCallbackQuery", payload)
+	if _, err := b.postJSON(ctx, "answerCallbackQuery", payload); err != nil {
+		slog.Warn("telegram answerCallbackQuery failed", "err", b.sanitizeErr(err))
+	}
 }
 
 func (b *Bot) downloadTelegramFile(ctx context.Context, fileID string) (io.ReadCloser, error) {
 	infoURL := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", b.apiBase, b.token, url.QueryEscape(fileID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, infoURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(b.sanitizeErr(err))
 	}
 	resp, err := b.apiClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(b.sanitizeErr(err))
 	}
 	defer resp.Body.Close()
 
 	var info struct {
-		OK     bool `json:"ok"`
-		Result struct {
+		OK          bool   `json:"ok"`
+		ErrorCode   int    `json:"error_code"`
+		Description string `json:"description"`
+		Result      struct {
 			FilePath string `json:"file_path"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil || !info.OK || info.Result.FilePath == "" {
-		return nil, fmt.Errorf("telegram getFile failed")
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
+		return nil, fmt.Errorf("telegram getFile http %d decode failed", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !info.OK || info.Result.FilePath == "" {
+		if info.Description != "" {
+			return nil, fmt.Errorf("telegram getFile error %d: %s", info.ErrorCode, info.Description)
+		}
+		return nil, fmt.Errorf("telegram getFile failed (status %d)", resp.StatusCode)
+	}
+	fp := info.Result.FilePath
+	if strings.HasPrefix(fp, "/") || strings.Contains(fp, "..") || !validTelegramFilePath.MatchString(fp) {
+		return nil, errors.New("telegram getFile returned invalid file_path")
 	}
 
-	dlURL := fmt.Sprintf("%s/file/bot%s/%s", b.apiBase, b.token, info.Result.FilePath)
+	dlURL := fmt.Sprintf("%s/file/bot%s/%s", b.apiBase, b.token, fp)
 	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(b.sanitizeErr(err))
 	}
-	dlResp, err := b.pollClient.Do(dlReq)
+	client := b.mediaClient
+	if client == nil {
+		client = b.apiClient
+	}
+	dlResp, err := client.Do(dlReq)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(b.sanitizeErr(err))
 	}
 	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
 		dlResp.Body.Close()

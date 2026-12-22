@@ -1,7 +1,9 @@
 package telegram
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -10,10 +12,22 @@ import (
 
 var (
 	urlRegex    = regexp.MustCompile(`https?://[^\s<>"]+`)
-	tagRegex    = regexp.MustCompile(`#([\p{L}\p{N}_-]{1,40})`)
-	quotedSpace = regexp.MustCompile(`@"([^"]{1,60})"`)
-	spaceRegex  = regexp.MustCompile(`@([\p{L}\p{N}_-]{1,40})`)
+	tagRegex    = regexp.MustCompile(`(^|\s)#([\p{L}\p{N}_-]{1,40})`)
+	quotedSpace = regexp.MustCompile(`(^|\s)@"([^"]{1,60})"`)
+	spaceRegex  = regexp.MustCompile(`(^|\s)@([\p{L}\p{N}_-]{1,40})`)
 )
+
+func isASCIITag(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	for _, r := range raw {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
 
 func parseCommand(body string) (cmd string, args []string) {
 	fields := strings.Fields(body)
@@ -71,7 +85,7 @@ func matchTargetSpace(spaces []db.ListWritableSpacesForUserRow, candidates []spa
 // url entities (UTF-16 offsets), or falls back to regex with trailing punctuation trimmed.
 func extractMessageURL(msg *tgMessage, body string) string {
 	if msg != nil {
-		for _, ent := range append(msg.Entities, msg.CaptionEntities...) {
+		for _, ent := range slices.Concat(msg.Entities, msg.CaptionEntities) {
 			if ent.Type == "text_link" && (strings.HasPrefix(ent.URL, "http://") || strings.HasPrefix(ent.URL, "https://")) {
 				return trimURLPunctuation(ent.URL)
 			}
@@ -136,28 +150,60 @@ func trimURLPunctuation(u string) string {
 }
 
 func parseMetadata(text string) (tags []string, spaceCandidates []spaceCandidate, noteWithoutTags string) {
+	// Mask URLs before extracting @space and #tag so medium.com/@author or page#anchor never collide.
+	masked := urlRegex.ReplaceAllStringFunc(text, func(u string) string {
+		return strings.Repeat(" ", len(u))
+	})
+
 	seen := map[string]bool{}
 	tags = []string{}
-	for _, m := range tagRegex.FindAllStringSubmatch(text, -1) {
-		t := strings.ToLower(m[1])
-		if !seen[t] {
+	for _, m := range tagRegex.FindAllStringSubmatch(masked, -1) {
+		raw := m[2]
+		if !isASCIITag(raw) {
+			continue
+		}
+		t := strings.ToLower(strings.ReplaceAll(raw, "_", "-"))
+		t = strings.Trim(t, "-")
+		if t != "" && !seen[t] {
 			seen[t] = true
 			tags = append(tags, t)
 		}
 	}
-	for _, m := range quotedSpace.FindAllStringSubmatch(text, -1) {
+	for _, m := range quotedSpace.FindAllStringSubmatch(masked, -1) {
 		spaceCandidates = append(spaceCandidates, spaceCandidate{
-			rawToken: `@"` + m[1] + `"`,
-			value:    strings.TrimSpace(m[1]),
+			rawToken: `@"` + m[2] + `"`,
+			value:    strings.TrimSpace(m[2]),
 		})
 	}
-	for _, m := range spaceRegex.FindAllStringSubmatch(text, -1) {
+	for _, m := range spaceRegex.FindAllStringSubmatch(masked, -1) {
 		spaceCandidates = append(spaceCandidates, spaceCandidate{
-			rawToken: "@" + m[1],
-			value:    m[1],
+			rawToken: "@" + m[2],
+			value:    m[2],
 		})
 	}
-	clean := tagRegex.ReplaceAllString(text, " ")
+
+	// Preserve URLs and non-ASCII hashtags (e.g. #дизайн) inside the note so AI enrichment sees them;
+	// remove only standalone ASCII #tags that were promoted into item.tags.
+	sentinel := "\x00URL"
+	for strings.Contains(text, sentinel) {
+		sentinel += "_"
+	}
+	var urlMatches []string
+	tokenText := urlRegex.ReplaceAllStringFunc(text, func(u string) string {
+		idx := len(urlMatches)
+		urlMatches = append(urlMatches, u)
+		return fmt.Sprintf("%s:%d\x00", sentinel, idx)
+	})
+	clean := tagRegex.ReplaceAllStringFunc(tokenText, func(match string) string {
+		sub := tagRegex.FindStringSubmatch(match)
+		if len(sub) == 3 && isASCIITag(sub[2]) {
+			return sub[1]
+		}
+		return match
+	})
+	for idx, u := range urlMatches {
+		clean = strings.Replace(clean, fmt.Sprintf("%s:%d\x00", sentinel, idx), u, 1)
+	}
 	noteWithoutTags = strings.TrimSpace(strings.Join(strings.Fields(clean), " "))
 	return tags, spaceCandidates, noteWithoutTags
 }
@@ -166,7 +212,21 @@ func stripMatchedSpaceToken(note, matchedToken string) string {
 	if matchedToken == "" {
 		return note
 	}
-	cleaned := strings.Replace(note, matchedToken, " ", 1)
+	// Replace only outside URLs so e.g. https://medium.com/@design/post keeps its path intact.
+	sentinel := "\x00URL"
+	for strings.Contains(note, sentinel) {
+		sentinel += "_"
+	}
+	var urlMatches []string
+	tokenText := urlRegex.ReplaceAllStringFunc(note, func(u string) string {
+		idx := len(urlMatches)
+		urlMatches = append(urlMatches, u)
+		return fmt.Sprintf("%s:%d\x00", sentinel, idx)
+	})
+	cleaned := strings.Replace(tokenText, matchedToken, " ", 1)
+	for idx, u := range urlMatches {
+		cleaned = strings.Replace(cleaned, fmt.Sprintf("%s:%d\x00", sentinel, idx), u, 1)
+	}
 	return strings.TrimSpace(strings.Join(strings.Fields(cleaned), " "))
 }
 

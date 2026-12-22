@@ -18,25 +18,25 @@ type AuthStatusOutput struct {
 
 type SetupInput struct {
 	Body struct {
-		Email       string `json:"email" minLength:"3" format:"email"`
-		Password    string `json:"password" minLength:"8"`
+		Email       string `json:"email" minLength:"3" maxLength:"254" format:"email"`
+		Password    string `json:"password" minLength:"8" maxLength:"256"`
 		DisplayName string `json:"display_name" minLength:"1" maxLength:"64"`
 	}
 }
 
 type RegisterInput struct {
 	Body struct {
-		InviteCode  string `json:"invite_code" minLength:"4"`
-		Email       string `json:"email" minLength:"3" format:"email"`
-		Password    string `json:"password" minLength:"8"`
+		InviteCode  string `json:"invite_code" minLength:"4" maxLength:"64"`
+		Email       string `json:"email" minLength:"3" maxLength:"254" format:"email"`
+		Password    string `json:"password" minLength:"8" maxLength:"256"`
 		DisplayName string `json:"display_name" minLength:"1" maxLength:"64"`
 	}
 }
 
 type LoginInput struct {
 	Body struct {
-		Email    string `json:"email" minLength:"3"`
-		Password string `json:"password" minLength:"1"`
+		Email    string `json:"email" minLength:"3" maxLength:"254"`
+		Password string `json:"password" minLength:"1" maxLength:"256"`
 	}
 }
 
@@ -161,11 +161,7 @@ func (s *Server) registerAuth(api huma.API) {
 	}) (*struct {
 		SetCookie http.Cookie `header:"Set-Cookie"`
 	}, error) {
-		var uid uuid.UUID
-		if u, ok := auth.UserFromContext(ctx); ok {
-			uid = u.ID
-		}
-		s.AuthSvc.Logout(ctx, input.Session, uid)
+		s.AuthSvc.Logout(ctx, input.Session, uuid.Nil)
 		return &struct {
 			SetCookie http.Cookie `header:"Set-Cookie"`
 		}{

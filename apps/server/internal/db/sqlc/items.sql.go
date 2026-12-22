@@ -150,7 +150,7 @@ func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, e
 	return i, err
 }
 
-const deleteItemScoped = `-- name: DeleteItemScoped :exec
+const deleteItemScoped = `-- name: DeleteItemScoped :execrows
 DELETE FROM items WHERE id = $1 AND space_id = $2
 `
 
@@ -159,9 +159,12 @@ type DeleteItemScopedParams struct {
 	SpaceID uuid.UUID `json:"space_id"`
 }
 
-func (q *Queries) DeleteItemScoped(ctx context.Context, arg DeleteItemScopedParams) error {
-	_, err := q.db.Exec(ctx, deleteItemScoped, arg.ID, arg.SpaceID)
-	return err
+func (q *Queries) DeleteItemScoped(ctx context.Context, arg DeleteItemScopedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteItemScoped, arg.ID, arg.SpaceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const findDuplicateByCanonicalURL = `-- name: FindDuplicateByCanonicalURL :one

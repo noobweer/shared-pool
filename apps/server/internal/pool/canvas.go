@@ -2,9 +2,13 @@ package pool
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/shortid"
@@ -85,7 +89,10 @@ func (s *Service) ListItemsBySection(ctx context.Context, userID, sectionID uuid
 
 func (s *Service) CreateSection(ctx context.Context, in CreateSectionInput) (db.Section, error) {
 	if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: in.SpaceID, UserID: in.UserID}); err != nil {
-		return db.Section{}, ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Section{}, ErrNotFound
+		}
+		return db.Section{}, err
 	}
 	w := in.Width
 	if w < 240 {
@@ -99,8 +106,7 @@ func (s *Service) CreateSection(ctx context.Context, in CreateSectionInput) (db.
 	if color == "" {
 		color = "neutral"
 	}
-	row, err := s.Queries.CreateSection(ctx, db.CreateSectionParams{
-		ShortID: "sec_" + shortid.New(6),
+	row, err := createSectionWithRetry(ctx, s.Queries, db.CreateSectionParams{
 		SpaceID: in.SpaceID,
 		Title:   strings.TrimSpace(in.Title),
 		X:       in.X,
@@ -117,10 +123,29 @@ func (s *Service) CreateSection(ctx context.Context, in CreateSectionInput) (db.
 	return row, nil
 }
 
+func createSectionWithRetry(ctx context.Context, q *db.Queries, params db.CreateSectionParams) (db.Section, error) {
+	var lastErr error
+	for range shortIDMaxRetries {
+		params.ShortID = "sec_" + shortid.New(6)
+		row, err := q.CreateSection(ctx, params)
+		if err == nil {
+			return row, nil
+		}
+		if !auth.IsUniqueViolation(err) {
+			return db.Section{}, err
+		}
+		lastErr = err
+	}
+	return db.Section{}, fmt.Errorf("create section short_id collision: %w", lastErr)
+}
+
 func (s *Service) UpdateSection(ctx context.Context, in UpdateSectionInput) (db.Section, error) {
 	sec, err := s.Queries.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: in.SectionID, UserID: in.UserID})
 	if err != nil {
-		return db.Section{}, ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Section{}, ErrNotFound
+		}
+		return db.Section{}, err
 	}
 	row, err := s.Queries.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
 		ID:      sec.ID,
@@ -134,6 +159,9 @@ func (s *Service) UpdateSection(ctx context.Context, in UpdateSectionInput) (db.
 		ZIndex:  in.ZIndex,
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Section{}, ErrNotFound
+		}
 		return db.Section{}, err
 	}
 	s.publishSpaceEvent(ctx, row.SpaceID, in.UserID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: row.SpaceID.String()})
@@ -143,10 +171,17 @@ func (s *Service) UpdateSection(ctx context.Context, in UpdateSectionInput) (db.
 func (s *Service) DeleteSection(ctx context.Context, userID, sectionID uuid.UUID) error {
 	sec, err := s.Queries.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: sectionID, UserID: userID})
 	if err != nil {
-		return ErrNotFound
-	}
-	if err := s.Queries.DeleteSectionScoped(ctx, db.DeleteSectionScopedParams{ID: sec.ID, SpaceID: sec.SpaceID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		return err
+	}
+	deleted, err := s.Queries.DeleteSectionScoped(ctx, db.DeleteSectionScopedParams{ID: sec.ID, SpaceID: sec.SpaceID})
+	if err != nil {
+		return err
+	}
+	if deleted == 0 {
+		return ErrNotFound
 	}
 	s.publishSpaceEvent(ctx, sec.SpaceID, userID, events.Event{Topic: events.TopicSectionsChanged, SpaceID: sec.SpaceID.String()})
 	return nil
@@ -167,14 +202,24 @@ func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items
 	for _, m := range items {
 		item, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: m.ID, UserID: userID})
 		if err != nil {
-			continue
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return nil, fmt.Errorf("lookup item %s: %w", m.ID, err)
 		}
 		secNull := uuid.NullUUID{}
 		if m.SectionID != nil && *m.SectionID != uuid.Nil {
 			sec, sErr := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: *m.SectionID, UserID: userID})
-			if sErr == nil && sec.SpaceID == item.SpaceID {
-				secNull = uuid.NullUUID{UUID: sec.ID, Valid: true}
+			if sErr != nil {
+				if errors.Is(sErr, pgx.ErrNoRows) {
+					return nil, fmt.Errorf("%w: target section not found or read-only", ErrInvalidInput)
+				}
+				return nil, fmt.Errorf("lookup section %s: %w", *m.SectionID, sErr)
 			}
+			if sec.SpaceID != item.SpaceID {
+				return nil, fmt.Errorf("%w: target section belongs to a different space", ErrInvalidInput)
+			}
+			secNull = uuid.NullUUID{UUID: sec.ID, Valid: true}
 		}
 		w := m.CanvasW
 		if w < 180 {
@@ -188,17 +233,24 @@ func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items
 			CanvasX:      m.CanvasX,
 			CanvasY:      m.CanvasY,
 			CanvasW:      w,
-		}); err == nil {
-			res.UpdatedItems++
-			touchedItemSpaces[item.SpaceID] = struct{}{}
-			touchedSectionSpaces[item.SpaceID] = struct{}{}
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return nil, fmt.Errorf("update item placement %s: %w", item.ID, err)
 		}
+		res.UpdatedItems++
+		touchedItemSpaces[item.SpaceID] = struct{}{}
+		touchedSectionSpaces[item.SpaceID] = struct{}{}
 	}
 
 	for _, sm := range sections {
 		sec, err := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: sm.ID, UserID: userID})
 		if err != nil {
-			continue
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return nil, fmt.Errorf("lookup section %s: %w", sm.ID, err)
 		}
 		x, y, w, h := sm.X, sm.Y, sm.Width, sm.Height
 		if _, err := q.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
@@ -208,10 +260,14 @@ func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items
 			Y:       &y,
 			Width:   &w,
 			Height:  &h,
-		}); err == nil {
-			res.UpdatedSections++
-			touchedSectionSpaces[sec.SpaceID] = struct{}{}
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return nil, fmt.Errorf("update section %s: %w", sec.ID, err)
 		}
+		res.UpdatedSections++
+		touchedSectionSpaces[sec.SpaceID] = struct{}{}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

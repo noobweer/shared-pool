@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/extract"
@@ -157,11 +158,12 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 	}
 
 	sid := shortid.New(6)
+	mediaKey := shortid.New(16)
 	var mediaPath, thumbPath string
 	var mediaW, mediaH int32
 	if extracted.ImageURL != "" {
 		if rc, err := s.Extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL); err == nil {
-			if stored, err := s.Media.SaveImage(sid, rc); err == nil {
+			if stored, err := s.Media.SaveImage(mediaKey, rc); err == nil {
 				mediaPath = stored.MediaPath
 				thumbPath = stored.ThumbPath
 				mediaW = int32(stored.Width)
@@ -184,8 +186,7 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 	urlPtr := &extracted.URL
 	canonPtr := &extracted.CanonicalURL
 
-	created, err := s.Queries.CreateItem(ctx, db.CreateItemParams{
-		ShortID:          sid,
+	created, sid, err := createItemWithRetry(ctx, s.Queries, db.CreateItemParams{
 		SpaceID:          in.SpaceID,
 		CreatedBy:        in.UserID,
 		Kind:             extracted.Kind,
@@ -204,11 +205,14 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 		CanvasW:          280,
 		EnrichmentStatus: "pending",
 		RawMeta:          rawMetaBytes,
-	})
+	}, sid)
 	if err != nil {
-		s.Media.Delete(mediaPath, thumbPath)
+		if s.Media != nil {
+			s.Media.Delete(mediaPath, thumbPath)
+		}
 		return nil, fmt.Errorf("create item: %w", err)
 	}
+	_ = sid
 
 	if s.AI != nil {
 		s.AI.Wake()
@@ -226,11 +230,31 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 	}, nil
 }
 
+func createItemWithRetry(ctx context.Context, q *db.Queries, params db.CreateItemParams, initialSID string) (db.Item, string, error) {
+	var lastErr error
+	sid := initialSID
+	for attempt := range shortIDMaxRetries {
+		if attempt > 0 || sid == "" {
+			sid = shortid.New(6)
+		}
+		params.ShortID = sid
+		row, err := q.CreateItem(ctx, params)
+		if err == nil {
+			return row, sid, nil
+		}
+		if !auth.IsUniqueViolation(err) {
+			return db.Item{}, "", err
+		}
+		lastErr = err
+	}
+	return db.Item{}, "", fmt.Errorf("create item short_id collision: %w", lastErr)
+}
+
 // IngestImage validates and stores an uploaded/forwarded image, creates the item,
 // triggers background AI enrichment, and emits SSE.
 func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*IngestResult, error) {
 	sid := shortid.New(6)
-	stored, err := s.Media.SaveImage(sid, in.Body)
+	stored, err := s.Media.SaveImage(shortid.New(16), in.Body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid image: %v", ErrInvalidInput, err)
 	}
@@ -255,8 +279,7 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 		rawMeta = []byte(`{}`)
 	}
 
-	created, err := s.Queries.CreateItem(ctx, db.CreateItemParams{
-		ShortID:          sid,
+	created, _, err := createItemWithRetry(ctx, s.Queries, db.CreateItemParams{
 		SpaceID:          in.SpaceID,
 		CreatedBy:        in.UserID,
 		Kind:             "image",
@@ -274,9 +297,11 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 		CanvasW:          280,
 		EnrichmentStatus: "pending",
 		RawMeta:          rawMeta,
-	})
+	}, sid)
 	if err != nil {
-		s.Media.Delete(stored.MediaPath, stored.ThumbPath)
+		if s.Media != nil {
+			s.Media.Delete(stored.MediaPath, stored.ThumbPath)
+		}
 		return nil, fmt.Errorf("create image item: %w", err)
 	}
 
@@ -350,10 +375,17 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 func (s *Service) DeleteItem(ctx context.Context, userID, itemID uuid.UUID) error {
 	existing, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: itemID, UserID: userID})
 	if err != nil {
-		return ErrNotFound
-	}
-	if err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{ID: existing.ID, SpaceID: existing.SpaceID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		return err
+	}
+	deleted, err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{ID: existing.ID, SpaceID: existing.SpaceID})
+	if err != nil {
+		return err
+	}
+	if deleted == 0 {
+		return ErrNotFound
 	}
 	if s.Media != nil {
 		s.Media.Delete(existing.MediaPath, existing.ThumbPath)
@@ -372,20 +404,30 @@ func (s *Service) DeleteItemByShortID(ctx context.Context, userID uuid.UUID, sho
 		UserID:  userID,
 	})
 	if err != nil {
-		return "", ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
 	}
 	writable, err := s.Queries.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{
 		ID:     item.ID,
 		UserID: userID,
 	})
 	if err != nil {
-		return "", ErrForbidden
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrForbidden
+		}
+		return "", err
 	}
-	if err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{
+	deleted, err := s.Queries.DeleteItemScoped(ctx, db.DeleteItemScopedParams{
 		ID:      writable.ID,
 		SpaceID: writable.SpaceID,
-	}); err != nil {
+	})
+	if err != nil {
 		return "", err
+	}
+	if deleted == 0 {
+		return "", ErrNotFound
 	}
 	if s.Media != nil {
 		s.Media.Delete(writable.MediaPath, writable.ThumbPath)

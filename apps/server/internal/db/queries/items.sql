@@ -106,7 +106,7 @@ SET
 WHERE id = sqlc.arg('id')
 RETURNING *;
 
--- name: DeleteItemScoped :exec
+-- name: DeleteItemScoped :execrows
 DELETE FROM items WHERE id = $1 AND space_id = $2;
 
 -- name: ListTagsForUser :many

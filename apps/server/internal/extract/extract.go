@@ -77,15 +77,16 @@ func (e *Extractor) Extract(ctx context.Context, rawURL string) (*Result, error)
 		RawMeta:      map[string]any{},
 	}
 
+	var extractErr error
 	switch kind {
 	case "youtube":
-		e.extractYouTube(ctx, res)
+		extractErr = e.extractYouTube(ctx, res)
 	case "pinterest":
-		e.extractPinterest(ctx, res)
+		extractErr = e.extractPinterest(ctx, res)
 	case "x":
-		e.extractX(ctx, res)
+		extractErr = e.extractX(ctx, res)
 	case "reddit":
-		e.extractReddit(ctx, res)
+		extractErr = e.extractReddit(ctx, res)
 	case "image":
 		res.ImageURL = norm
 		parts := strings.Split(strings.Split(norm, "?")[0], "/")
@@ -93,7 +94,10 @@ func (e *Extractor) Extract(ctx context.Context, rawURL string) (*Result, error)
 			res.Title = parts[len(parts)-1]
 		}
 	default:
-		e.extractWeb(ctx, res)
+		extractErr = e.extractWeb(ctx, res)
+	}
+	if errors.Is(extractErr, ErrBlockedHost) {
+		return nil, ErrBlockedHost
 	}
 
 	res.Title = strings.TrimSpace(res.Title)
@@ -113,8 +117,8 @@ func (e *Extractor) DownloadImage(ctx context.Context, imgURL string, referer st
 		return nil, err
 	}
 	req.Header.Set("User-Agent", browserUA)
-	if referer != "" {
-		req.Header.Set("Referer", referer)
+	if ref := safeImageReferer(u, referer); ref != "" {
+		req.Header.Set("Referer", ref)
 	}
 	resp, err := e.client.Do(req)
 	if err != nil {
@@ -125,6 +129,22 @@ func (e *Extractor) DownloadImage(ctx context.Context, imgURL string, referer st
 		return nil, fmt.Errorf("image status %d", resp.StatusCode)
 	}
 	return resp.Body, nil
+}
+
+func safeImageReferer(imgURL *url.URL, rawReferer string) string {
+	if rawReferer == "" || imgURL == nil {
+		return ""
+	}
+	ref, err := url.Parse(rawReferer)
+	if err != nil || (ref.Scheme != "http" && ref.Scheme != "https") {
+		return ""
+	}
+	if !strings.EqualFold(ref.Hostname(), imgURL.Hostname()) {
+		return ""
+	}
+	ref.RawQuery = ""
+	ref.Fragment = ""
+	return ref.String()
 }
 
 func (e *Extractor) fetchJSON(ctx context.Context, target string, out any) error {

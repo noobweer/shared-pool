@@ -37,7 +37,7 @@ bun run gen:api
 ```bash
 cp .env.example .env
 # Edit .env: set SITE_HOST, TRAEFIK_ENTRYPOINT, TRAEFIK_CERT_RESOLVER,
-# POSTGRES_PASSWORD, SESSION_SECRET, and optionally GEMINI_API_KEY & TELEGRAM_BOT_TOKEN.
+# POSTGRES_PASSWORD, and optionally GEMINI_API_KEY & TELEGRAM_BOT_TOKEN.
 
 docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
 ```

@@ -20,7 +20,7 @@ func (b *Bot) handleCallbackQuery(ctx context.Context, cb *tgCallbackQuery) {
 		return
 	}
 	tgID := cb.From.ID
-	if !b.userLimiter.Allow(tgID) {
+	if !b.allowUser(tgID) {
 		b.answerCallback(ctx, cb.ID, "Rate limit reached")
 		return
 	}

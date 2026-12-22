@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
 	"github.com/shared-pool/server/internal/shortid"
@@ -102,17 +103,30 @@ func (s *Service) CreateSpace(ctx context.Context, in CreateSpaceInput) (db.Spac
 	if vis == "" {
 		vis = "private"
 	}
-	row, err := s.Queries.CreateSpace(ctx, db.CreateSpaceParams{
-		ShortID:    shortid.New(6),
-		OwnerID:    in.UserID,
-		Name:       strings.TrimSpace(in.Name),
-		Icon:       icon,
-		IsInbox:    false,
-		Visibility: vis,
-		SortOrder:  10,
-	})
-	if err != nil {
-		return db.Space{}, err
+	var row db.Space
+	var lastErr error
+	for range shortIDMaxRetries {
+		var err error
+		row, err = s.Queries.CreateSpace(ctx, db.CreateSpaceParams{
+			ShortID:    shortid.New(6),
+			OwnerID:    in.UserID,
+			Name:       strings.TrimSpace(in.Name),
+			Icon:       icon,
+			IsInbox:    false,
+			Visibility: vis,
+			SortOrder:  10,
+		})
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		if !auth.IsUniqueViolation(err) {
+			return db.Space{}, err
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return db.Space{}, fmt.Errorf("create space short_id collision: %w", lastErr)
 	}
 	s.publishUserEvent(in.UserID, events.Event{Topic: events.TopicSpacesChanged, SpaceID: row.ID.String()})
 	return row, nil

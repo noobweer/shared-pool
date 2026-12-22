@@ -2,13 +2,15 @@ package pool
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shared-pool/server/internal/ai"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
-	"github.com/shared-pool/server/internal/shortid"
 )
 
 type AIStatusResult struct {
@@ -72,21 +74,31 @@ func (s *Service) ApplyInboxTriage(ctx context.Context, userID uuid.UUID, moves 
 	for _, mv := range moves {
 		orig, err := q.GetItemWritableByUser(ctx, db.GetItemWritableByUserParams{ID: mv.ItemID, UserID: userID})
 		if err != nil {
-			continue
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return 0, fmt.Errorf("lookup item %s: %w", mv.ItemID, err)
 		}
 		if _, err := q.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: mv.TargetSpaceID, UserID: userID}); err != nil {
-			continue
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return 0, fmt.Errorf("lookup target space %s: %w", mv.TargetSpaceID, err)
 		}
 		if _, err := q.MoveItemToSpaceAndSection(ctx, db.MoveItemToSpaceAndSectionParams{
 			ID:           mv.ItemID,
 			SpaceID:      mv.TargetSpaceID,
 			SectionID:    uuid.NullUUID{},
 			CanvasPlaced: false,
-		}); err == nil {
-			moved++
-			touchedSpaces[orig.SpaceID] = struct{}{}
-			touchedSpaces[mv.TargetSpaceID] = struct{}{}
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return 0, fmt.Errorf("move item %s: %w", mv.ItemID, err)
 		}
+		moved++
+		touchedSpaces[orig.SpaceID] = struct{}{}
+		touchedSpaces[mv.TargetSpaceID] = struct{}{}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -124,7 +136,10 @@ func (s *Service) PreviewAutoOrganize(ctx context.Context, userID, spaceID uuid.
 
 func (s *Service) ApplyAutoOrganize(ctx context.Context, userID, spaceID uuid.UUID, plan ai.AutoOrganizePlan) (*ApplyAutoOrganizeResult, error) {
 	if _, err := s.Queries.GetSpaceWritableByUser(ctx, db.GetSpaceWritableByUserParams{ID: spaceID, UserID: userID}); err != nil {
-		return nil, ErrNotFound
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
 	}
 
 	tx, err := s.Pool.Begin(ctx)
@@ -136,6 +151,7 @@ func (s *Service) ApplyAutoOrganize(ctx context.Context, userID, spaceID uuid.UU
 
 	res := &ApplyAutoOrganizeResult{CreatedSectionIDs: []uuid.UUID{}}
 	sectionByTitle := map[string]uuid.UUID{}
+	normalizeTitle := func(t string) string { return strings.ToLower(strings.TrimSpace(t)) }
 
 	for _, ps := range plan.Sections {
 		secW := ps.Width
@@ -156,20 +172,24 @@ func (s *Service) ApplyAutoOrganize(ctx context.Context, userID, spaceID uuid.UU
 		}
 		if ps.ExistingID != nil && *ps.ExistingID != uuid.Nil {
 			x, y, w, h := ps.X, ps.Y, secW, secH
-			if updated, err := q.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
+			updated, err := q.UpdateSectionScoped(ctx, db.UpdateSectionScopedParams{
 				ID:      *ps.ExistingID,
 				SpaceID: spaceID,
 				X:       &x,
 				Y:       &y,
 				Width:   &w,
 				Height:  &h,
-			}); err == nil {
-				sectionByTitle[ps.Title] = updated.ID
-				continue
+			})
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil, fmt.Errorf("%w: existing section %s not found in space", ErrInvalidInput, *ps.ExistingID)
+				}
+				return nil, fmt.Errorf("update section %s: %w", *ps.ExistingID, err)
 			}
+			sectionByTitle[normalizeTitle(ps.Title)] = updated.ID
+			continue
 		}
-		created, err := q.CreateSection(ctx, db.CreateSectionParams{
-			ShortID: "sec_" + shortid.New(6),
+		created, err := createSectionWithRetry(ctx, q, db.CreateSectionParams{
 			SpaceID: spaceID,
 			Title:   secTitle,
 			X:       ps.X,
@@ -179,20 +199,29 @@ func (s *Service) ApplyAutoOrganize(ctx context.Context, userID, spaceID uuid.UU
 			Color:   secColor,
 			ZIndex:  0,
 		})
-		if err == nil {
-			sectionByTitle[ps.Title] = created.ID
-			res.CreatedSectionIDs = append(res.CreatedSectionIDs, created.ID)
+		if err != nil {
+			return nil, fmt.Errorf("create section %q: %w", secTitle, err)
 		}
+		sectionByTitle[normalizeTitle(ps.Title)] = created.ID
+		res.CreatedSectionIDs = append(res.CreatedSectionIDs, created.ID)
 	}
 
 	for _, pl := range plan.Placements {
 		secNull := uuid.NullUUID{}
-		if id, ok := sectionByTitle[pl.SectionTitle]; ok {
+		if id, ok := sectionByTitle[normalizeTitle(pl.SectionTitle)]; ok {
 			secNull = uuid.NullUUID{UUID: id, Valid: true}
 		} else if pl.SectionID != nil && *pl.SectionID != uuid.Nil {
-			if sec, sErr := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: *pl.SectionID, UserID: userID}); sErr == nil && sec.SpaceID == spaceID {
-				secNull = uuid.NullUUID{UUID: sec.ID, Valid: true}
+			sec, sErr := q.GetSectionWritableByUser(ctx, db.GetSectionWritableByUserParams{ID: *pl.SectionID, UserID: userID})
+			if sErr != nil {
+				if errors.Is(sErr, pgx.ErrNoRows) {
+					return nil, fmt.Errorf("%w: target section %s not found", ErrInvalidInput, *pl.SectionID)
+				}
+				return nil, fmt.Errorf("lookup section %s: %w", *pl.SectionID, sErr)
 			}
+			if sec.SpaceID != spaceID {
+				return nil, fmt.Errorf("%w: target section belongs to a different space", ErrInvalidInput)
+			}
+			secNull = uuid.NullUUID{UUID: sec.ID, Valid: true}
 		}
 		w := pl.Width
 		if w < 180 {
@@ -206,9 +235,13 @@ func (s *Service) ApplyAutoOrganize(ctx context.Context, userID, spaceID uuid.UU
 			CanvasX:      pl.X,
 			CanvasY:      pl.Y,
 			CanvasW:      w,
-		}); err == nil {
-			res.UpdatedItems++
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return nil, fmt.Errorf("place item %s: %w", pl.ItemID, err)
 		}
+		res.UpdatedItems++
 	}
 
 	if err := tx.Commit(ctx); err != nil {

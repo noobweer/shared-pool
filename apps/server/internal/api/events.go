@@ -121,14 +121,9 @@ func (s *Server) isAllowedSessionStream(r *http.Request) bool {
 	if secMode == "navigate" {
 		return false
 	}
-	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
-	if origin != "" {
-		allowed := strings.TrimRight(strings.TrimSpace(s.PublicBaseURL), "/")
-		isHTTPSProd := strings.HasPrefix(strings.ToLower(allowed), "https://")
-		isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
-		if origin != allowed && !isLocalDev {
-			return false
-		}
+	origin := r.Header.Get("Origin")
+	if strings.TrimSpace(origin) != "" && !auth.IsAllowedOrigin(origin, s.PublicBaseURL) {
+		return false
 	}
 	return true
 }

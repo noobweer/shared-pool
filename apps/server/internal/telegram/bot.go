@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,12 +30,13 @@ type Bot struct {
 	poolSvc       *pool.Service
 	pollClient    *http.Client
 	apiClient     *http.Client
-	userLimiter   *userRateLimiter
-	linkLimiter   *userRateLimiter
+	mediaClient   *http.Client
+	userLimiter   *auth.IPRateLimiter
+	linkLimiter   *auth.IPRateLimiter
 }
 
 func New(token string, authSvc *auth.Service, poolSvc *pool.Service) *Bot {
-	pollClient, apiClient := newTelegramHTTPClients()
+	pollClient, apiClient, mediaClient := newTelegramHTTPClients()
 	return &Bot{
 		token:       strings.TrimSpace(token),
 		apiBase:     defaultTelegramAPI,
@@ -42,9 +44,24 @@ func New(token string, authSvc *auth.Service, poolSvc *pool.Service) *Bot {
 		poolSvc:     poolSvc,
 		pollClient:  pollClient,
 		apiClient:   apiClient,
-		userLimiter: newUserRateLimiter(20, time.Minute),
-		linkLimiter: newUserRateLimiter(5, 5*time.Minute),
+		mediaClient: mediaClient,
+		userLimiter: auth.NewIPRateLimiter(20, 20),
+		linkLimiter: auth.NewIPRateLimiter(1, 5),
 	}
+}
+
+func (b *Bot) allowUser(tgID int64) bool {
+	if b.userLimiter == nil {
+		return true
+	}
+	return b.userLimiter.AllowKey("u:" + strconv.FormatInt(tgID, 10))
+}
+
+func (b *Bot) allowLink(tgID int64) bool {
+	if b.linkLimiter == nil {
+		return true
+	}
+	return b.linkLimiter.AllowKey("l:" + strconv.FormatInt(tgID, 10))
 }
 
 // SetPublicBaseURL configures the web app base URL for optional "Open" HTTPS buttons.
@@ -67,7 +84,11 @@ func (b *Bot) sanitizeErr(err error) string {
 	if b.token == "" {
 		return err.Error()
 	}
-	return strings.ReplaceAll(err.Error(), b.token, "<redacted>")
+	msg := strings.ReplaceAll(err.Error(), b.token, "<redacted>")
+	if escaped := url.QueryEscape(b.token); escaped != b.token {
+		msg = strings.ReplaceAll(msg, escaped, "<redacted>")
+	}
+	return msg
 }
 
 // Start runs long-polling with dedicated fast (callbacks & commands) and ingest (media/URL)
@@ -104,6 +125,7 @@ func (b *Bot) Start(ctx context.Context) {
 	}
 	spawnWorkers(fastWorkerCount, fastJobs)
 	spawnWorkers(ingestWorkerCount, ingestJobs)
+	busySem := make(chan struct{}, 8)
 
 	var offset int64
 loop:
@@ -141,18 +163,41 @@ loop:
 				case fastJobs <- tgJob{cb: u.CallbackQuery}:
 				case <-ctx.Done():
 					break loop
+				default:
+					slog.Warn("telegram fast queue full; dropping callback update", "update_id", u.UpdateID)
 				}
 				continue
 			}
 			if u.Message != nil {
-				target := ingestJobs
 				if isFastCommand(u.Message) {
-					target = fastJobs
+					select {
+					case fastJobs <- tgJob{msg: u.Message}:
+					case <-ctx.Done():
+						break loop
+					default:
+						slog.Warn("telegram fast queue full; dropping command update", "update_id", u.UpdateID)
+					}
+					continue
 				}
 				select {
-				case target <- tgJob{msg: u.Message}:
-				case <-ctx.Done():
-					break loop
+				case ingestJobs <- tgJob{msg: u.Message}:
+				default:
+					slog.Warn("telegram ingest queue full", "update_id", u.UpdateID)
+					if u.Message.Chat.Type == "private" {
+						select {
+						case busySem <- struct{}{}:
+							wg.Add(1)
+							go func(chatID, msgID int64) {
+								defer wg.Done()
+								defer func() { <-busySem }()
+								replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+								defer cancel()
+								b.sendHTML(replyCtx, chatID, msgID, "Queue is busy right now — please resend in a moment.", nil)
+							}(u.Message.Chat.ID, u.Message.MessageID)
+						default:
+							// Saturated; skip extra busy notification goroutines under flood.
+						}
+					}
 				}
 			}
 		}

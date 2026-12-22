@@ -35,7 +35,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *tgMessage) {
 		return
 	}
 
-	if !b.userLimiter.Allow(tgID) {
+	if !b.allowUser(tgID) {
 		b.sendHTML(ctx, chatID, msg.MessageID, "Rate limit reached — try again in a few seconds.", nil)
 		return
 	}
@@ -99,7 +99,7 @@ func (b *Bot) sendHelpCard(ctx context.Context, chatID, tgID int64) {
 func (b *Bot) handleLinkCommand(ctx context.Context, chatID, msgID, tgID int64, cmdArgs []string) {
 	// Always delete the user's message immediately so secret tokens never linger in chat history.
 	deleted := b.deleteMessage(ctx, chatID, msgID)
-	if !b.linkLimiter.Allow(tgID) {
+	if !b.allowLink(tgID) {
 		b.sendHTML(ctx, chatID, 0, "Too many link attempts — please wait a few minutes.", nil)
 		return
 	}
@@ -119,7 +119,7 @@ func (b *Bot) handleLinkCommand(ctx context.Context, chatID, msgID, tgID int64, 
 		case errors.Is(err, auth.ErrInvalidCredentials):
 			b.sendHTML(ctx, chatID, 0, "Invalid API token.\n"+delNote, nil)
 		case errors.Is(err, auth.ErrTelegramAlreadyUsed):
-			b.sendHTML(ctx, chatID, 0, "This Telegram account is already linked to another user. Send /unlink first.", nil)
+			b.sendHTML(ctx, chatID, 0, "This Telegram account or Shared Pool user is already linked. Unlink first before reconnecting.", nil)
 		default:
 			b.sendHTML(ctx, chatID, 0, "Failed to link account. Please try again.", nil)
 		}
@@ -177,8 +177,12 @@ func (b *Bot) handlePhotoSave(
 		return
 	}
 
-	card := formatSavedCard("Saved to", res.SpaceName, res.Item.ShortID, res.Item.Title, "")
-	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID))
+	label := "Saved to"
+	if res.Duplicate {
+		label = "Already in"
+	}
+	card := formatSavedCard(label, res.SpaceName, res.Item.ShortID, res.Item.Title, "")
+	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID), !res.Duplicate)
 	b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
 }
 
@@ -216,6 +220,6 @@ func (b *Bot) handleURLSave(
 		label = "Already in"
 	}
 	card := formatSavedCard(label, res.SpaceName, res.Item.ShortID, res.Item.Title, res.Item.Domain)
-	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID))
+	kb := buildItemKeyboard(res.Item.ShortID, b.itemWebURL(res.Item.ShortID), !res.Duplicate)
 	b.sendHTML(ctx, chatID, msg.MessageID, card, kb)
 }

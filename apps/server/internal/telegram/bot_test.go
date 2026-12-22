@@ -64,16 +64,24 @@ func TestExtractMessageURL(t *testing.T) {
 }
 
 func TestParseMetadataUnicodeAndSpaces(t *testing.T) {
-	tags, cands, rawNote := parseMetadata(`Крутой реф #дизайн #UI_Kit @"Desktop Design" от @channel_author`)
-	if !slices.Equal(tags, []string{"дизайн", "ui_kit"}) {
-		t.Fatalf("tags = %v, want [дизайн ui_kit]", tags)
+	tags, cands, rawNote := parseMetadata(`Крутой реф #дизайн #UI_Kit @"Desktop Design" https://medium.com/@author/post#anchor от @channel_author`)
+	if !slices.Equal(tags, []string{"ui-kit"}) {
+		t.Fatalf("tags = %v, want [ui-kit]", tags)
 	}
 	if len(cands) < 2 || cands[0].value != "Desktop Design" || cands[0].rawToken != `@"Desktop Design"` {
 		t.Fatalf("space candidates = %+v", cands)
 	}
+	for _, c := range cands {
+		if c.value == "author" {
+			t.Fatalf("URL @author leaked into space candidates: %+v", cands)
+		}
+	}
 	finalNote := stripMatchedSpaceToken(rawNote, cands[0].rawToken)
-	if finalNote != "Крутой реф от @channel_author" {
-		t.Fatalf("finalNote = %q", finalNote)
+	if !strings.Contains(finalNote, "#дизайн") {
+		t.Fatalf("expected non-ASCII hashtag preserved in note, got %q", finalNote)
+	}
+	if !strings.Contains(finalNote, "https://medium.com/@author/post#anchor") {
+		t.Fatalf("expected URL fragment preserved in note, got %q", finalNote)
 	}
 	if normalizeSpaceHint("desktop-design") != normalizeSpaceHint("Desktop Design") {
 		t.Fatalf("slug normalization mismatch")
@@ -99,29 +107,53 @@ func TestFormatSavedCardAndMinimalKeyboard(t *testing.T) {
 
 	bLocal := New("tok", nil, nil)
 	bLocal.SetPublicBaseURL("http://localhost:5173")
-	kbLocal := buildItemKeyboard("abc123", bLocal.itemWebURL("abc123"))
+	kbLocal := buildItemKeyboard("abc123", bLocal.itemWebURL("abc123"), true)
 	if len(kbLocal.InlineKeyboard) != 1 || len(kbLocal.InlineKeyboard[0]) != 1 || kbLocal.InlineKeyboard[0][0].Text != "Undo" {
 		t.Fatalf("expected single Undo button on localhost, got %+v", kbLocal.InlineKeyboard)
+	}
+	if dupKB := buildItemKeyboard("abc123", bLocal.itemWebURL("abc123"), false); dupKB != nil {
+		t.Fatalf("expected nil keyboard on localhost duplicate, got %+v", dupKB)
 	}
 
 	bProd := New("tok", nil, nil)
 	bProd.SetPublicBaseURL("https://pool.example.com/")
-	kbProd := buildItemKeyboard("abc123", bProd.itemWebURL("abc123"))
+	kbProd := buildItemKeyboard("abc123", bProd.itemWebURL("abc123"), true)
 	if len(kbProd.InlineKeyboard) != 1 || len(kbProd.InlineKeyboard[0]) != 2 || kbProd.InlineKeyboard[0][0].URL != "https://pool.example.com/?item=abc123" {
 		t.Fatalf("expected Open + Undo buttons on HTTPS, got %+v", kbProd.InlineKeyboard)
+	}
+	dupProdKB := buildItemKeyboard("abc123", bProd.itemWebURL("abc123"), false)
+	if len(dupProdKB.InlineKeyboard) != 1 || len(dupProdKB.InlineKeyboard[0]) != 1 || dupProdKB.InlineKeyboard[0][0].Text != "Open" {
+		t.Fatalf("expected only Open button on HTTPS duplicate, got %+v", dupProdKB.InlineKeyboard)
 	}
 }
 
 func TestUserRateLimiterMultiUserIsolation(t *testing.T) {
-	lim := newUserRateLimiter(2, 60_000_000_000)
-	if !lim.Allow(1001) || !lim.Allow(1001) {
-		t.Fatalf("user 1001 should be allowed twice")
+	b := New("tok", nil, nil)
+	for i := range 20 {
+		if !b.allowUser(1001) {
+			t.Fatalf("user 1001 should be allowed on call %d", i+1)
+		}
 	}
-	if lim.Allow(1001) {
-		t.Fatalf("user 1001 should be throttled on 3rd call")
+	if b.allowUser(1001) {
+		t.Fatalf("user 1001 should be throttled after burst")
 	}
-	if !lim.Allow(1002) {
+	if !b.allowUser(1002) {
 		t.Fatalf("user 1002 should NOT be throttled by user 1001")
+	}
+}
+
+func TestPostJSONNonJSONErrorStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<html>Bad Gateway</html>"))
+	}))
+	defer srv.Close()
+
+	b := New("tok", nil, nil)
+	b.apiBase = srv.URL
+	ok, err := b.postJSON(context.Background(), "sendMessage", map[string]any{"chat_id": 1, "text": "hi"})
+	if ok || err == nil {
+		t.Fatalf("expected error on 502 non-JSON response, got ok=%v err=%v", ok, err)
 	}
 }
 
