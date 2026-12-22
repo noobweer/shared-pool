@@ -124,5 +124,23 @@ WHERE i.created_by = $1
 ORDER BY i.created_at DESC
 LIMIT 1;
 
+-- name: ComputeSpaceEmbeddingCentroids :many
+SELECT s.id AS space_id,
+       s.name AS space_name,
+       COUNT(i.id)::int AS item_count,
+       AVG(i.embedding)::vector(768) AS centroid
+FROM spaces s
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = sqlc.arg('user_id')
+JOIN items i ON i.space_id = s.id
+WHERE (s.owner_id = sqlc.arg('user_id') OR sm.role = 'editor')
+  AND s.is_inbox = FALSE
+  AND i.embedding_status = 'done'
+  AND i.embedding IS NOT NULL
+  AND i.embedding_model = sqlc.arg('embedding_model')::text
+GROUP BY s.id, s.name
+HAVING COUNT(i.id) >= 3
+ORDER BY s.name ASC;
+
+
 
 

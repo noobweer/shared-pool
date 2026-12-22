@@ -62,7 +62,30 @@ func (s *Service) PreviewInboxTriage(ctx context.Context, userID uuid.UUID) ([]a
 	if len(items) > 30 {
 		items = items[:30]
 	}
-	return s.AI.SuggestInboxTriage(ctx, items, spaces)
+	var centroids []ai.SpaceCentroid
+	if model := s.AI.EmbeddingModelName(); model != "" {
+		rows, err := s.Queries.ComputeSpaceEmbeddingCentroids(ctx, db.ComputeSpaceEmbeddingCentroidsParams{
+			UserID:         userID,
+			EmbeddingModel: model,
+		})
+		if err != nil {
+			slog.Warn("compute space centroids failed; continuing without centroids", "err", err)
+		} else {
+			centroids = make([]ai.SpaceCentroid, 0, len(rows))
+			for _, r := range rows {
+				if len(r.Centroid.Slice()) != ai.EmbeddingDim {
+					continue
+				}
+				centroids = append(centroids, ai.SpaceCentroid{
+					SpaceID:   r.SpaceID,
+					SpaceName: r.SpaceName,
+					ItemCount: r.ItemCount,
+					Centroid:  r.Centroid.Slice(),
+				})
+			}
+		}
+	}
+	return s.AI.SuggestInboxTriageWithCentroids(ctx, items, spaces, centroids)
 }
 
 func (s *Service) ApplyInboxTriage(ctx context.Context, userID uuid.UUID, moves []TriageMove) (int, error) {
