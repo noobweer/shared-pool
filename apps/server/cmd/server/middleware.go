@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/shared-pool/server/internal/media"
 	"github.com/shared-pool/server/internal/shortid"
 )
+
+var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 type statusRecorder struct {
 	http.ResponseWriter
@@ -52,7 +55,7 @@ func withRecover(next http.Handler) http.Handler {
 func withRequestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := r.Header.Get("X-Request-ID")
-		if reqID == "" {
+		if !validRequestID.MatchString(reqID) {
 			reqID = shortid.New(8)
 		}
 		w.Header().Set("X-Request-ID", reqID)
@@ -167,17 +170,13 @@ func withAuthRateLimit(limiter *auth.IPRateLimiter, next http.Handler) http.Hand
 }
 
 func withSessionCSRFGuard(allowedOrigin string, next http.Handler) http.Handler {
-	normalized := strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
-	isHTTPSProd := strings.HasPrefix(strings.ToLower(normalized), "https://")
-
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			if auth.SourceFromContext(r.Context()) == auth.SourceSession {
-				origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+				origin := r.Header.Get("Origin")
 				secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
-				if origin != "" {
-					isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
-					if origin != normalized && !isLocalDev {
+				if strings.TrimSpace(origin) != "" {
+					if !auth.IsAllowedOrigin(origin, allowedOrigin) {
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(http.StatusForbidden)
 						_, _ = w.Write([]byte(`{"detail":"cross-origin cookie write blocked"}`))
@@ -196,25 +195,23 @@ func withSessionCSRFGuard(allowedOrigin string, next http.Handler) http.Handler 
 }
 
 func withCORS(allowedOrigin string, next http.Handler) http.Handler {
-	normalized := strings.TrimRight(strings.TrimSpace(allowedOrigin), "/")
-	isHTTPSProd := strings.HasPrefix(strings.ToLower(normalized), "https://")
-
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			w.Header().Add("Vary", "Origin")
 			isExtension := strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "moz-extension://")
-			isLocalDev := !isHTTPSProd && (strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:"))
 
-			if origin == normalized || isLocalDev {
+			if auth.IsAllowedOrigin(origin, allowedOrigin) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Max-Age", "600")
 			} else if isExtension {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Max-Age", "600")
 			}
 		}
 		if r.Method == http.MethodOptions {

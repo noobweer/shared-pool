@@ -43,6 +43,29 @@ func (q *Queries) ClaimInvite(ctx context.Context, arg ClaimInviteParams) (strin
 	return code, err
 }
 
+const countAPITokens = `-- name: CountAPITokens :one
+SELECT COUNT(*)::int FROM api_tokens WHERE user_id = $1
+`
+
+func (q *Queries) CountAPITokens(ctx context.Context, userID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countAPITokens, userID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countActiveInvitesByCreator = `-- name: CountActiveInvitesByCreator :one
+SELECT COUNT(*)::int FROM invites
+WHERE created_by = $1 AND used_by IS NULL AND expires_at > NOW()
+`
+
+func (q *Queries) CountActiveInvitesByCreator(ctx context.Context, createdBy uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countActiveInvitesByCreator, createdBy)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countUsers = `-- name: CountUsers :one
 SELECT COUNT(*) FROM users
 `
@@ -216,13 +239,15 @@ func (q *Queries) DeleteInvite(ctx context.Context, arg DeleteInviteParams) (int
 	return result.RowsAffected(), nil
 }
 
-const deleteSession = `-- name: DeleteSession :exec
-DELETE FROM sessions WHERE token_hash = $1
+const deleteSession = `-- name: DeleteSession :one
+DELETE FROM sessions WHERE token_hash = $1 RETURNING user_id
 `
 
-func (q *Queries) DeleteSession(ctx context.Context, tokenHash string) error {
-	_, err := q.db.Exec(ctx, deleteSession, tokenHash)
-	return err
+func (q *Queries) DeleteSession(ctx context.Context, tokenHash string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, deleteSession, tokenHash)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const getUserByAPITokenHash = `-- name: GetUserByAPITokenHash :one
@@ -331,8 +356,9 @@ func (q *Queries) GetUserByTelegramID(ctx context.Context, telegramUserID *int64
 	return i, err
 }
 
-const linkTelegramUser = `-- name: LinkTelegramUser :exec
-UPDATE users SET telegram_user_id = $2, updated_at = NOW() WHERE id = $1
+const linkTelegramUser = `-- name: LinkTelegramUser :execrows
+UPDATE users SET telegram_user_id = $2, updated_at = NOW()
+WHERE id = $1 AND telegram_user_id IS NULL
 `
 
 type LinkTelegramUserParams struct {
@@ -340,9 +366,12 @@ type LinkTelegramUserParams struct {
 	TelegramUserID *int64    `json:"telegram_user_id"`
 }
 
-func (q *Queries) LinkTelegramUser(ctx context.Context, arg LinkTelegramUserParams) error {
-	_, err := q.db.Exec(ctx, linkTelegramUser, arg.ID, arg.TelegramUserID)
-	return err
+func (q *Queries) LinkTelegramUser(ctx context.Context, arg LinkTelegramUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, linkTelegramUser, arg.ID, arg.TelegramUserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listAPITokens = `-- name: ListAPITokens :many
@@ -482,4 +511,20 @@ func (q *Queries) UpdateUserDisplayName(ctx context.Context, arg UpdateUserDispl
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateUserPasswordHash = `-- name: UpdateUserPasswordHash :exec
+UPDATE users
+SET password_hash = $2, updated_at = NOW()
+WHERE id = $1
+`
+
+type UpdateUserPasswordHashParams struct {
+	ID           uuid.UUID `json:"id"`
+	PasswordHash string    `json:"password_hash"`
+}
+
+func (q *Queries) UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error {
+	_, err := q.db.Exec(ctx, updateUserPasswordHash, arg.ID, arg.PasswordHash)
+	return err
 }

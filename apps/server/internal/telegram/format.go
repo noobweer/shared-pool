@@ -24,24 +24,48 @@ func formatSavedCard(statusLabel, spaceName, shortID, title, domain string) stri
 	return sb.String()
 }
 
-func buildItemKeyboard(itemShortID, webURL string) *tgInlineKeyboard {
+func buildItemKeyboard(itemShortID, webURL string, allowUndo bool) *tgInlineKeyboard {
 	row := make([]tgInlineButton, 0, 2)
 	if webURL != "" {
 		row = append(row, tgInlineButton{Text: "Open", URL: webURL})
 	}
-	row = append(row, tgInlineButton{Text: "Undo", CallbackData: "del:" + itemShortID})
+	if allowUndo {
+		row = append(row, tgInlineButton{Text: "Undo", CallbackData: "del:" + itemShortID})
+	}
+	if len(row) == 0 {
+		return nil
+	}
 	return &tgInlineKeyboard{InlineKeyboard: [][]tgInlineButton{row}}
 }
 
 func formatSpacesList(spaces []db.ListSpacesForUserRow) string {
+	if len(spaces) == 0 {
+		return "<b>Spaces</b>\nNo spaces yet."
+	}
+	slugCounts := make(map[string]int, len(spaces))
+	for _, sp := range spaces {
+		slugCounts[spaceSlug(sp.Name)]++
+	}
 	var sb strings.Builder
 	sb.WriteString("<b>Spaces</b>")
+	const maxListRunes = 3500
+	shown := 0
 	for _, sp := range spaces {
-		sb.WriteString(fmt.Sprintf("\n%s · <code>@%s</code> (%d)",
-			html.EscapeString(sp.Name),
-			html.EscapeString(spaceSlug(sp.Name)),
+		slug := spaceSlug(sp.Name)
+		if slugCounts[slug] > 1 {
+			slug = sp.ShortID
+		}
+		line := fmt.Sprintf("\n%s · <code>@%s</code> (%d)",
+			html.EscapeString(truncateRunes(sp.Name, 60)),
+			html.EscapeString(slug),
 			sp.ItemCount,
-		))
+		)
+		if len([]rune(sb.String()))+len([]rune(line)) > maxListRunes {
+			sb.WriteString(fmt.Sprintf("\n<i>…and %d more</i>", len(spaces)-shown))
+			break
+		}
+		sb.WriteString(line)
+		shown++
 	}
 	return sb.String()
 }

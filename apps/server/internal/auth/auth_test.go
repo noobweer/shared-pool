@@ -1,10 +1,17 @@
 package auth
 
 import (
+	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	db "github.com/shared-pool/server/internal/db/sqlc"
+	"golang.org/x/crypto/argon2"
 )
 
 func TestArgon2PasswordRoundTrip(t *testing.T) {
@@ -12,13 +19,57 @@ func TestArgon2PasswordRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HashPassword failed: %v", err)
 	}
+	if !strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=3,p=4$") {
+		t.Fatalf("expected PHC argon2id hash, got %q", hash)
+	}
+	if NeedsRehash(hash) {
+		t.Fatal("fresh PHC hash should not need rehash")
+	}
 	if !VerifyPassword("super-secret-pass-123", hash) {
 		t.Fatal("VerifyPassword returned false for valid password")
 	}
 	if VerifyPassword("wrong-password", hash) {
 		t.Fatal("VerifyPassword returned true for wrong password")
 	}
+	// Legacy format must still verify and report NeedsRehash == true.
+	salt := []byte("0123456789abcdef")
+	raw := argon2.IDKey([]byte("legacy-pass"), salt, 3, 64*1024, 4, 32)
+	legacy := "argon2id$" + base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(raw)
+	if !VerifyPassword("legacy-pass", legacy) {
+		t.Fatal("legacy hash failed verification")
+	}
+	if !NeedsRehash(legacy) {
+		t.Fatal("legacy hash should trigger rehash")
+	}
+	// Corrupted/zero-length hashes must fail closed.
+	for _, bad := range []string{"", "argon2id$$", "argon2id$AAAA$", "$argon2id$v=19$m=65536,t=3,p=4$AAAA$"} {
+		if VerifyPassword("anything", bad) {
+			t.Fatalf("VerifyPassword accepted malformed hash %q", bad)
+		}
+	}
 	VerifyDummy("any-password")
+}
+
+func TestIsAllowedOriginAndRequireSessionUser(t *testing.T) {
+	if !IsAllowedOrigin("https://pool.example.com/", "https://pool.example.com") {
+		t.Fatal("expected exact HTTPS origin with trailing slash to pass")
+	}
+	if IsAllowedOrigin("http://localhost:5173", "https://pool.example.com") {
+		t.Fatal("expected localhost origin to be rejected in HTTPS prod mode")
+	}
+	if !IsAllowedOrigin("http://localhost:5173", "http://localhost:8080") {
+		t.Fatal("expected localhost origin to pass in HTTP dev mode")
+	}
+
+	u := &db.User{ID: uuid.New()}
+	bearerCtx := WithUser(context.Background(), u, SourceBearer)
+	if _, err := RequireSessionUser(bearerCtx); err == nil {
+		t.Fatal("RequireSessionUser must reject Bearer auth")
+	}
+	sessionCtx := WithUser(context.Background(), u, SourceSession)
+	if got, err := RequireSessionUser(sessionCtx); err != nil || got.ID != u.ID {
+		t.Fatalf("RequireSessionUser failed for session user: got=%v err=%v", got, err)
+	}
 }
 
 func TestClientIPProxySpoofing(t *testing.T) {

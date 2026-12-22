@@ -2,6 +2,7 @@ package extract
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,7 @@ var (
 )
 
 // extractYouTube captures ONLY title + thumbnail + link per product spec.
-func (e *Extractor) extractYouTube(ctx context.Context, res *Result) {
+func (e *Extractor) extractYouTube(ctx context.Context, res *Result) error {
 	oembedURL := "https://www.youtube.com/oembed?format=json&url=" + url.QueryEscape(res.URL)
 	var data struct {
 		Title        string `json:"title"`
@@ -32,6 +33,8 @@ func (e *Extractor) extractYouTube(ctx context.Context, res *Result) {
 		if data.ThumbnailURL != "" {
 			res.ImageURL = data.ThumbnailURL
 		}
+	} else if errors.Is(err, ErrBlockedHost) {
+		return err
 	}
 	if m := ytIDRegex.FindStringSubmatch(res.URL); len(m) == 2 {
 		vid := m[1]
@@ -42,10 +45,13 @@ func (e *Extractor) extractYouTube(ctx context.Context, res *Result) {
 			res.ImageURL = fmt.Sprintf("https://i.ytimg.com/vi/%s/hqdefault.jpg", vid)
 		}
 	}
+	return nil
 }
 
-func (e *Extractor) extractPinterest(ctx context.Context, res *Result) {
-	e.extractWeb(ctx, res)
+func (e *Extractor) extractPinterest(ctx context.Context, res *Result) error {
+	if err := e.extractWeb(ctx, res); errors.Is(err, ErrBlockedHost) {
+		return err
+	}
 	if res.ImageURL != "" {
 		if pu, err := url.Parse(res.ImageURL); err == nil {
 			h := strings.ToLower(pu.Hostname())
@@ -57,9 +63,10 @@ func (e *Extractor) extractPinterest(ctx context.Context, res *Result) {
 			}
 		}
 	}
+	return nil
 }
 
-func (e *Extractor) extractX(ctx context.Context, res *Result) {
+func (e *Extractor) extractX(ctx context.Context, res *Result) error {
 	if m := xStatusRegex.FindStringSubmatch(res.URL); len(m) == 3 {
 		apiURL := fmt.Sprintf("https://api.fxtwitter.com/%s/status/%s", m[1], m[2])
 		var payload struct {
@@ -93,27 +100,31 @@ func (e *Extractor) extractX(ctx context.Context, res *Result) {
 			} else if len(payload.Tweet.Media.Videos) > 0 {
 				res.ImageURL = payload.Tweet.Media.Videos[0].ThumbnailURL
 			}
-			return
+			return nil
+		} else if errors.Is(err, ErrBlockedHost) {
+			return err
 		}
 	}
-	e.extractWeb(ctx, res)
+	return e.extractWeb(ctx, res)
 }
 
-func (e *Extractor) extractReddit(ctx context.Context, res *Result) {
+func (e *Extractor) extractReddit(ctx context.Context, res *Result) error {
 	oembedURL := "https://www.reddit.com/oembed?url=" + url.QueryEscape(res.URL)
 	var data struct {
 		Title string `json:"title"`
 	}
 	if err := e.fetchJSON(ctx, oembedURL, &data); err == nil && data.Title != "" {
 		res.Title = data.Title
+	} else if errors.Is(err, ErrBlockedHost) {
+		return err
 	}
-	e.extractWeb(ctx, res)
+	return e.extractWeb(ctx, res)
 }
 
-func (e *Extractor) extractWeb(ctx context.Context, res *Result) {
+func (e *Extractor) extractWeb(ctx context.Context, res *Result) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, res.URL, nil)
 	if err != nil {
-		return
+		return err
 	}
 	req.Header.Set("User-Agent", browserUA)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -121,12 +132,12 @@ func (e *Extractor) extractWeb(ctx context.Context, res *Result) {
 
 	resp, err := e.client.Do(req)
 	if err != nil {
-		return
+		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-		return
+		return fmt.Errorf("status %d", resp.StatusCode)
 	}
 
 	finalURL := resp.Request.URL
@@ -134,12 +145,12 @@ func (e *Extractor) extractWeb(ctx context.Context, res *Result) {
 	if strings.HasPrefix(ct, "image/") {
 		res.Kind = "image"
 		res.ImageURL = finalURL.String()
-		return
+		return nil
 	}
 
 	doc, err := html.Parse(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return
+		return err
 	}
 
 	meta := parseHTMLMetadata(doc)
@@ -169,6 +180,7 @@ func (e *Extractor) extractWeb(ctx context.Context, res *Result) {
 			}
 		}
 	}
+	return nil
 }
 
 type htmlMeta struct {

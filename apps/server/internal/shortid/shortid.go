@@ -17,8 +17,7 @@ func New(length int) string {
 	for i := range out {
 		n, err := rand.Int(rand.Reader, max)
 		if err != nil {
-			out[i] = alphabet[0]
-			continue
+			panic("shortid: crypto/rand failed: " + err.Error())
 		}
 		out[i] = alphabet[n.Int64()]
 	}

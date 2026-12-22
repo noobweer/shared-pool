@@ -88,7 +88,7 @@ func (s *Service) SetupOwner(ctx context.Context, email, password, displayName s
 		Role:         "owner",
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
+		if IsUniqueViolation(err) {
 			return nil, ErrAlreadyInitialized
 		}
 		return nil, fmt.Errorf("%w: could not create owner", ErrInvalidInput)
@@ -96,13 +96,12 @@ func (s *Service) SetupOwner(ctx context.Context, email, password, displayName s
 	if err := seedDefaultSpaces(ctx, q, user.ID); err != nil {
 		return nil, fmt.Errorf("seed default spaces: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit setup: %w", err)
-	}
-
-	rawToken, err := s.createSession(ctx, user.ID)
+	rawToken, err := createSessionWithQueries(ctx, q, user.ID)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit setup: %w", err)
 	}
 	return &AuthSessionResult{User: user, RawToken: rawToken}, nil
 }
@@ -136,7 +135,7 @@ func (s *Service) RegisterWithInvite(ctx context.Context, inviteCode, email, pas
 		Role:         "member",
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
+		if IsUniqueViolation(err) {
 			return nil, ErrEmailTaken
 		}
 		return nil, fmt.Errorf("%w: could not register user", ErrInvalidInput)
@@ -150,13 +149,12 @@ func (s *Service) RegisterWithInvite(ctx context.Context, inviteCode, email, pas
 	if err := seedDefaultSpaces(ctx, q, user.ID); err != nil {
 		return nil, fmt.Errorf("seed default spaces: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit register: %w", err)
-	}
-
-	rawToken, err := s.createSession(ctx, user.ID)
+	rawToken, err := createSessionWithQueries(ctx, q, user.ID)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit register: %w", err)
 	}
 	return &AuthSessionResult{User: user, RawToken: rawToken}, nil
 }
@@ -170,21 +168,33 @@ func (s *Service) Login(ctx context.Context, email, password string) (*AuthSessi
 	if !VerifyPassword(password, user.PasswordHash) {
 		return nil, ErrInvalidCredentials
 	}
-	rawToken, err := s.createSession(ctx, user.ID)
+	// Transparently upgrade legacy hash format / older cost parameters to PHC format.
+	if NeedsRehash(user.PasswordHash) {
+		if nextHash, hErr := HashPassword(password); hErr == nil {
+			_ = s.queries.UpdateUserPasswordHash(ctx, db.UpdateUserPasswordHashParams{
+				ID:           user.ID,
+				PasswordHash: nextHash,
+			})
+		}
+	}
+	rawToken, err := createSessionWithQueries(ctx, s.queries, user.ID)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
 	return &AuthSessionResult{User: user, RawToken: rawToken}, nil
 }
 
-func (s *Service) Logout(ctx context.Context, rawSession string, userID uuid.UUID) {
+func (s *Service) Logout(ctx context.Context, rawSession string, fallbackUserID uuid.UUID) {
 	if rawSession == "" {
 		return
 	}
 	hash := HashToken(rawSession)
-	_ = s.queries.DeleteSession(ctx, hash)
-	if s.events != nil {
-		s.events.DisconnectCredential(userID, hash)
+	sessionUserID, err := s.queries.DeleteSession(ctx, hash)
+	if err != nil {
+		sessionUserID = fallbackUserID
+	}
+	if s.events != nil && sessionUserID != uuid.Nil {
+		s.events.DisconnectCredential(sessionUserID, hash)
 	}
 }
 
@@ -203,14 +213,30 @@ func (s *Service) ListAPITokens(ctx context.Context, userID uuid.UUID) ([]db.Lis
 	return s.queries.ListAPITokens(ctx, userID)
 }
 
+const (
+	maxAPITokensPerUser   = 25
+	maxActiveInvitesOwner = 20
+)
+
 func (s *Service) CreateAPIToken(ctx context.Context, userID uuid.UUID, name string) (*CreatedTokenResult, error) {
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		return nil, fmt.Errorf("%w: token name cannot be empty", ErrInvalidInput)
+	}
+	count, err := s.queries.CountAPITokens(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if count >= maxAPITokensPerUser {
+		return nil, fmt.Errorf("%w: maximum number of API tokens (%d) reached", ErrInvalidInput, maxAPITokensPerUser)
+	}
 	raw, prefix, hash, err := GenerateAPIToken()
 	if err != nil {
 		return nil, fmt.Errorf("generate token: %w", err)
 	}
 	row, err := s.queries.CreateAPIToken(ctx, db.CreateAPITokenParams{
 		UserID:    userID,
-		Name:      strings.TrimSpace(name),
+		Name:      cleanName,
 		TokenHash: hash,
 		Prefix:    prefix,
 	})
@@ -245,6 +271,13 @@ func (s *Service) CreateInvite(ctx context.Context, user *db.User) (db.Invite, e
 	if user.Role != "owner" {
 		return db.Invite{}, ErrForbidden
 	}
+	active, err := s.queries.CountActiveInvitesByCreator(ctx, user.ID)
+	if err != nil {
+		return db.Invite{}, err
+	}
+	if active >= maxActiveInvitesOwner {
+		return db.Invite{}, fmt.Errorf("%w: maximum number of active invites (%d) reached", ErrInvalidInput, maxActiveInvitesOwner)
+	}
 	return s.queries.CreateInvite(ctx, db.CreateInviteParams{
 		Code:      shortid.New(10),
 		CreatedBy: user.ID,
@@ -274,19 +307,30 @@ func (s *Service) GetUserByTelegramID(ctx context.Context, tgID int64) (db.User,
 }
 
 func (s *Service) LinkTelegramByToken(ctx context.Context, rawToken string, tgID int64) (db.User, error) {
-	u, err := s.queries.GetUserByAPITokenHash(ctx, HashToken(rawToken))
+	tokenHash := HashToken(rawToken)
+	u, err := s.queries.GetUserByAPITokenHash(ctx, tokenHash)
 	if err != nil {
 		return db.User{}, ErrInvalidCredentials
 	}
-	if err := s.queries.LinkTelegramUser(ctx, db.LinkTelegramUserParams{
+	_ = s.queries.TouchAPIToken(ctx, tokenHash)
+	affected, err := s.queries.LinkTelegramUser(ctx, db.LinkTelegramUserParams{
 		ID:             u.ID,
 		TelegramUserID: &tgID,
-	}); err != nil {
-		if isUniqueViolation(err) {
+	})
+	if err != nil {
+		if IsUniqueViolation(err) {
 			return db.User{}, ErrTelegramAlreadyUsed
 		}
 		return db.User{}, err
 	}
+	if affected == 0 {
+		if u.TelegramUserID != nil && *u.TelegramUserID == tgID {
+			return u, nil
+		}
+		return db.User{}, ErrTelegramAlreadyUsed
+	}
+	tgCopy := tgID
+	u.TelegramUserID = &tgCopy
 	return u, nil
 }
 
@@ -294,12 +338,12 @@ func (s *Service) UnlinkTelegram(ctx context.Context, userID uuid.UUID) error {
 	return s.queries.UnlinkTelegramUser(ctx, userID)
 }
 
-func (s *Service) createSession(ctx context.Context, userID uuid.UUID) (string, error) {
+func createSessionWithQueries(ctx context.Context, q *db.Queries, userID uuid.UUID) (string, error) {
 	raw, err := GenerateRandomToken(32)
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.queries.CreateSession(ctx, db.CreateSessionParams{
+	if _, err := q.CreateSession(ctx, db.CreateSessionParams{
 		TokenHash: HashToken(raw),
 		UserID:    userID,
 		ExpiresAt: time.Now().Add(SessionTTL),
@@ -337,7 +381,7 @@ func seedDefaultSpaces(ctx context.Context, q *db.Queries, userID uuid.UUID) err
 	return nil
 }
 
-func isUniqueViolation(err error) bool {
+func IsUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

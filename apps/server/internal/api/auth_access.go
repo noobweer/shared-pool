@@ -42,15 +42,17 @@ type CreateInviteOutput struct {
 }
 
 func (s *Server) registerAccessManagement(api huma.API) {
+	accessLimiter := auth.NewIPRateLimiter(20, 10)
+
 	huma.Register(api, huma.Operation{
 		OperationID: "list-api-tokens",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/auth/tokens",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*ListTokensOutput, error) {
-		u, err := auth.RequireUser(ctx)
+		u, err := auth.RequireSessionUser(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, huma.Error401Unauthorized("session authentication required")
 		}
 		rows, err := s.AuthSvc.ListAPITokens(ctx, u.ID)
 		if err != nil {
@@ -76,12 +78,18 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		Path:        "/api/v1/auth/tokens",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, input *CreateTokenInput) (*CreateTokenOutput, error) {
-		u, err := auth.RequireUser(ctx)
+		u, err := auth.RequireSessionUser(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, huma.Error401Unauthorized("session authentication required")
+		}
+		if !accessLimiter.AllowKey("tok:" + u.ID.String()) {
+			return nil, huma.Error429TooManyRequests("too many token requests, try again shortly")
 		}
 		res, err := s.AuthSvc.CreateAPIToken(ctx, u.ID, input.Body.Name)
 		if err != nil {
+			if errors.Is(err, auth.ErrInvalidInput) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
 			return nil, huma.Error500InternalServerError("create token", err)
 		}
 		out := &CreateTokenOutput{}
@@ -103,9 +111,9 @@ func (s *Server) registerAccessManagement(api huma.API) {
 	}, func(ctx context.Context, input *struct {
 		ID uuid.UUID `path:"id"`
 	}) (*struct{}, error) {
-		u, err := auth.RequireUser(ctx)
+		u, err := auth.RequireSessionUser(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, huma.Error401Unauthorized("session authentication required")
 		}
 		if err := s.AuthSvc.DeleteAPIToken(ctx, u.ID, input.ID); err != nil {
 			if errors.Is(err, auth.ErrNotFound) {
@@ -122,9 +130,9 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		Path:        "/api/v1/auth/telegram",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
-		u, err := auth.RequireUser(ctx)
+		u, err := auth.RequireSessionUser(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, huma.Error401Unauthorized("session authentication required")
 		}
 		if err := s.AuthSvc.UnlinkTelegram(ctx, u.ID); err != nil {
 			return nil, huma.Error500InternalServerError("unlink telegram", err)
@@ -138,9 +146,9 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		Path:        "/api/v1/auth/invites",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*ListInvitesOutput, error) {
-		u, err := auth.RequireUser(ctx)
+		u, err := auth.RequireSessionUser(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, huma.Error401Unauthorized("session authentication required")
 		}
 		rows, err := s.AuthSvc.ListInvites(ctx, u)
 		if err != nil {
@@ -168,16 +176,23 @@ func (s *Server) registerAccessManagement(api huma.API) {
 		Path:        "/api/v1/auth/invites",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, _ *struct{}) (*CreateInviteOutput, error) {
-		u, err := auth.RequireUser(ctx)
+		u, err := auth.RequireSessionUser(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, huma.Error401Unauthorized("session authentication required")
+		}
+		if !accessLimiter.AllowKey("inv:" + u.ID.String()) {
+			return nil, huma.Error429TooManyRequests("too many invite requests, try again shortly")
 		}
 		row, err := s.AuthSvc.CreateInvite(ctx, u)
 		if err != nil {
-			if errors.Is(err, auth.ErrForbidden) {
+			switch {
+			case errors.Is(err, auth.ErrForbidden):
 				return nil, huma.Error403Forbidden("only owner can create invites")
+			case errors.Is(err, auth.ErrInvalidInput):
+				return nil, huma.Error400BadRequest(err.Error())
+			default:
+				return nil, huma.Error500InternalServerError("create invite", err)
 			}
-			return nil, huma.Error500InternalServerError("create invite", err)
 		}
 		out := &CreateInviteOutput{}
 		out.Body.Invite = InviteDTO{
@@ -196,9 +211,9 @@ func (s *Server) registerAccessManagement(api huma.API) {
 	}, func(ctx context.Context, input *struct {
 		Code string `path:"code"`
 	}) (*struct{}, error) {
-		u, err := auth.RequireUser(ctx)
+		u, err := auth.RequireSessionUser(ctx)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("authentication required")
+			return nil, huma.Error401Unauthorized("session authentication required")
 		}
 		if err := s.AuthSvc.DeleteInvite(ctx, u, input.Code); err != nil {
 			if errors.Is(err, auth.ErrForbidden) {

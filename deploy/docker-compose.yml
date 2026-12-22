@@ -36,7 +36,6 @@ services:
       PGSSLMODE: disable
       MEDIA_DIR: /data/media
       PUBLIC_BASE_URL: https://${SITE_HOST:?set SITE_HOST in .env}
-      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-flash-lite-latest}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}

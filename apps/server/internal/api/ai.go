@@ -208,12 +208,19 @@ func (s *Server) registerAI(api huma.API) {
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
 		}
+		if len(input.Body.Plan.Sections) > 50 || len(input.Body.Plan.Placements) > 200 {
+			return nil, huma.Error400BadRequest("auto-organize plan exceeds maximum allowed size (50 sections, 200 placements)")
+		}
 		res, err := s.PoolSvc.ApplyAutoOrganize(ctx, u.ID, input.SpaceID, input.Body.Plan)
 		if err != nil {
-			if errors.Is(err, pool.ErrNotFound) {
+			switch {
+			case errors.Is(err, pool.ErrNotFound):
 				return nil, huma.Error404NotFound("space not found or read-only")
+			case errors.Is(err, pool.ErrInvalidInput):
+				return nil, huma.Error400BadRequest(err.Error())
+			default:
+				return nil, huma.Error500InternalServerError("apply auto-organize", err)
 			}
-			return nil, huma.Error500InternalServerError("apply auto-organize", err)
 		}
 		out := &ApplyAutoOrganizeOutput{}
 		out.Body.CreatedSectionIDs = res.CreatedSectionIDs

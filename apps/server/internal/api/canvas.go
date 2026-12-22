@@ -224,6 +224,9 @@ func (s *Server) registerCanvas(api huma.API) {
 		}
 		res, err := s.PoolSvc.BatchUpdateCanvas(ctx, u.ID, items, sections)
 		if err != nil {
+			if errors.Is(err, pool.ErrInvalidInput) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
 			return nil, huma.Error500InternalServerError("batch canvas update", err)
 		}
 		out := &BatchCanvasOutput{}

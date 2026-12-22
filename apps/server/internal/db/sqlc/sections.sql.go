@@ -59,7 +59,7 @@ func (q *Queries) CreateSection(ctx context.Context, arg CreateSectionParams) (S
 	return i, err
 }
 
-const deleteSectionScoped = `-- name: DeleteSectionScoped :exec
+const deleteSectionScoped = `-- name: DeleteSectionScoped :execrows
 DELETE FROM sections WHERE id = $1 AND space_id = $2
 `
 
@@ -68,9 +68,12 @@ type DeleteSectionScopedParams struct {
 	SpaceID uuid.UUID `json:"space_id"`
 }
 
-func (q *Queries) DeleteSectionScoped(ctx context.Context, arg DeleteSectionScopedParams) error {
-	_, err := q.db.Exec(ctx, deleteSectionScoped, arg.ID, arg.SpaceID)
-	return err
+func (q *Queries) DeleteSectionScoped(ctx context.Context, arg DeleteSectionScopedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSectionScoped, arg.ID, arg.SpaceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getSectionByShortIDForUser = `-- name: GetSectionByShortIDForUser :one
