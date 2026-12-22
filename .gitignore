@@ -13,8 +13,10 @@ apps/server/tmp/
 .env
 .env.*
 !.env.example
-data/
-media/
+/data/
+/media/
+apps/server/data/
+apps/server/media/
 
 # Generated artifacts (re-generated via scripts)
 *.log

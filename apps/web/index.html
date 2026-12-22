@@ -9,14 +9,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f8f9" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0e10" />
-    <script>
-      try {
-        var s = localStorage.getItem('sp-color-scheme')
-        if (s === 'light' || s === 'dark') {
-          document.querySelector('meta[name="color-scheme"]').content = s
-        }
-      } catch (e) {}
-    </script>
+    <script src="/theme-init.js"></script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Shared Pool</title>
   </head>

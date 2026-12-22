@@ -14,6 +14,27 @@ import (
 	db "github.com/shared-pool/server/internal/db/sqlc"
 )
 
+func buildImageMultipart(t *testing.T, fields map[string]string, fileMIME string) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hdr := make(textproto.MIMEHeader)
+	hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, "file", "test.png"))
+	hdr.Set("Content-Type", fileMIME)
+	fw, err := mw.CreatePart(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_ = mw.Close()
+	return &buf, mw.FormDataContentType()
+}
+
 func TestAccessManagementEndpointsRequireSessionAuth(t *testing.T) {
 	mux := http.NewServeMux()
 	NewHumaAPI(mux, &Server{})
@@ -39,7 +60,6 @@ func TestAccessManagementEndpointsRequireSessionAuth(t *testing.T) {
 			if ep.body != "" {
 				req.Header.Set("Content-Type", "application/json")
 			}
-			// Bearer API token MUST NOT be allowed to manage tokens, invites, or Telegram link.
 			req = req.WithContext(auth.WithUser(req.Context(), bearerUser, auth.SourceBearer))
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
@@ -50,61 +70,41 @@ func TestAccessManagementEndpointsRequireSessionAuth(t *testing.T) {
 	}
 }
 
-func TestUploadRejectsInvalidSpaceIDAndNonImageMIME(t *testing.T) {
+func TestUploadValidationAndAuth(t *testing.T) {
 	mux := http.NewServeMux()
 	NewHumaAPI(mux, &Server{})
 	user := &db.User{ID: uuid.New(), Role: "member"}
 
-	// Valid image/png MIME with invalid space_id returns 400.
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("space_id", "not-a-uuid"); err != nil {
-		t.Fatal(err)
-	}
-	hdr := make(textproto.MIMEHeader)
-	hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, "file", "test.png"))
-	hdr.Set("Content-Type", "image/png")
-	fw, err := mw.CreatePart(hdr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = fw.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
-	_ = mw.Close()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/items/upload", &buf)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req = req.WithContext(auth.WithUser(req.Context(), user, auth.SourceSession))
+	// Unauthenticated upload with valid image multipart must strictly return 401 (not 422).
+	buf, ct := buildImageMultipart(t, nil, "image/png")
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/items/upload", buf)
+	req.Header.Set("Content-Type", ct)
 	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth upload status = %d, want strictly 401 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	// Authenticated upload omitting optional fields (title, user_note, tags) accepts form and validates space_id -> 400.
+	buf, ct = buildImageMultipart(t, map[string]string{"space_id": "not-a-uuid"}, "image/png")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/items/upload", buf)
+	req.Header.Set("Content-Type", ct)
+	req = req.WithContext(auth.WithUser(req.Context(), user, auth.SourceSession))
+	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid space_id status = %d, want 400 (body: %s)", rec.Code, rec.Body.String())
 	}
 
-	// Non-image MIME type (default application/octet-stream from CreateFormFile) is rejected with 422.
-	var badBuf bytes.Buffer
-	badMW := multipart.NewWriter(&badBuf)
-	badFW, err := badMW.CreateFormFile("file", "payload.bin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = badFW.Write([]byte("not an image"))
-	_ = badMW.Close()
-
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/items/upload", &badBuf)
-	req.Header.Set("Content-Type", badMW.FormDataContentType())
+	// Non-image MIME type is rejected with 422.
+	buf, ct = buildImageMultipart(t, nil, "application/octet-stream")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/items/upload", buf)
+	req.Header.Set("Content-Type", ct)
 	req = req.WithContext(auth.WithUser(req.Context(), user, auth.SourceSession))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("non-image upload status = %d, want 422 (body: %s)", rec.Code, rec.Body.String())
-	}
-
-	// Unauthenticated upload returns 401.
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/items/upload", nil)
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("unauth upload status = %d, want 401/422", rec.Code)
 	}
 }
 

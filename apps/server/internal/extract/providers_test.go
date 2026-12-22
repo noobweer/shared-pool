@@ -40,8 +40,8 @@ func TestIsPinterestDomainAndSafeImageReferer(t *testing.T) {
 	}
 
 	imgURL, _ := url.Parse("https://cdn.example.com/assets/photo.jpg")
-	if got := safeImageReferer(imgURL, "https://cdn.example.com/page/123?secret=1#frag"); got != "https://cdn.example.com/page/123" {
-		t.Fatalf("safeImageReferer same-host got %q, want query/fragment stripped URL", got)
+	if got := safeImageReferer(imgURL, "https://user:pass@cdn.example.com/page/123?secret=1#frag"); got != "https://cdn.example.com/page/123" {
+		t.Fatalf("safeImageReferer same-host got %q, want userinfo/query/fragment stripped URL", got)
 	}
 	if got := safeImageReferer(imgURL, "https://other.example.com/page"); got != "" {
 		t.Fatalf("safeImageReferer should reject cross-host referer, got %q", got)

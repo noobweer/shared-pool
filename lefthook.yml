@@ -8,7 +8,7 @@ pre-commit:
       glob: "*.{ts,tsx,vue,js,mjs,css,json}"
       run: bun run fmt:check
     web-typecheck:
-      glob: "apps/web/**/*.{ts,tsx,vue}"
+      glob: "{apps/web,packages/api-client}/**/*.{ts,tsx,vue}"
       run: bun run typecheck:web
     go-vet:
       root: apps/server

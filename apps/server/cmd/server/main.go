@@ -62,8 +62,9 @@ func main() {
 	ext := extract.New()
 	poolSvc := pool.NewService(dbPool, queries, ext, mediaStore, aiSvc)
 	poolSvc.SetEvents(eventBroker)
+	publicBaseURL := strings.TrimSpace(cfg.PublicBaseURL)
 	tgBot := telegram.New(cfg.TelegramBotToken, authSvc, poolSvc)
-	tgBot.SetPublicBaseURL(cfg.PublicBaseURL)
+	tgBot.SetPublicBaseURL(publicBaseURL)
 
 	var wg sync.WaitGroup
 	wg.Add(3)
@@ -80,7 +81,6 @@ func main() {
 		runSessionPruner(ctx, queries)
 	}()
 
-	publicBaseURL := strings.TrimSpace(cfg.PublicBaseURL)
 	srv := &api.Server{
 		AuthSvc:       authSvc,
 		PoolSvc:       poolSvc,
@@ -133,7 +133,7 @@ func main() {
 	}
 
 	eventBroker.Close()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		slog.Error("http server shutdown error", "err", err)
