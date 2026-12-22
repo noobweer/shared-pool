@@ -265,6 +265,9 @@ func (s *Service) markBatchFailed(ctx context.Context, items []db.Item) {
 	if requeued {
 		s.Wake()
 	}
+	if len(notifiedSpaces) > 0 {
+		s.WakeEmbeddings()
+	}
 	for spaceID, ownerID := range notifiedSpaces {
 		events.PublishToSpace(cleanupCtx, s.queries, s.events, spaceID, ownerID, events.Event{
 			Topic:   events.TopicItemsChanged,
@@ -334,6 +337,9 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 	}
 	if requeued {
 		s.Wake()
+	}
+	if len(notifiedSpaces) > 0 {
+		s.WakeEmbeddings()
 	}
 
 	for spaceID, ownerID := range notifiedSpaces {

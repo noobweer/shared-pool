@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	pgvector_go "github.com/pgvector/pgvector-go"
 )
 
 type ApiToken struct {
@@ -30,33 +31,38 @@ type Invite struct {
 }
 
 type Item struct {
-	ID               uuid.UUID     `json:"id"`
-	ShortID          string        `json:"short_id"`
-	SpaceID          uuid.UUID     `json:"space_id"`
-	SectionID        uuid.NullUUID `json:"section_id"`
-	CreatedBy        uuid.UUID     `json:"created_by"`
-	Kind             string        `json:"kind"`
-	Url              *string       `json:"url"`
-	CanonicalUrl     *string       `json:"canonical_url"`
-	Domain           string        `json:"domain"`
-	Title            string        `json:"title"`
-	AiSummary        string        `json:"ai_summary"`
-	UserNote         string        `json:"user_note"`
-	UserNoteEn       string        `json:"user_note_en"`
-	Tags             []string      `json:"tags"`
-	MediaPath        string        `json:"media_path"`
-	ThumbPath        string        `json:"thumb_path"`
-	MediaWidth       int32         `json:"media_width"`
-	MediaHeight      int32         `json:"media_height"`
-	CanvasPlaced     bool          `json:"canvas_placed"`
-	CanvasX          float64       `json:"canvas_x"`
-	CanvasY          float64       `json:"canvas_y"`
-	CanvasW          float64       `json:"canvas_w"`
-	EnrichmentStatus string        `json:"enrichment_status"`
-	RawMeta          []byte        `json:"raw_meta"`
-	SearchVector     interface{}   `json:"search_vector"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
+	ID                 uuid.UUID           `json:"id"`
+	ShortID            string              `json:"short_id"`
+	SpaceID            uuid.UUID           `json:"space_id"`
+	SectionID          uuid.NullUUID       `json:"section_id"`
+	CreatedBy          uuid.UUID           `json:"created_by"`
+	Kind               string              `json:"kind"`
+	Url                *string             `json:"url"`
+	CanonicalUrl       *string             `json:"canonical_url"`
+	Domain             string              `json:"domain"`
+	Title              string              `json:"title"`
+	AiSummary          string              `json:"ai_summary"`
+	UserNote           string              `json:"user_note"`
+	UserNoteEn         string              `json:"user_note_en"`
+	Tags               []string            `json:"tags"`
+	MediaPath          string              `json:"media_path"`
+	ThumbPath          string              `json:"thumb_path"`
+	MediaWidth         int32               `json:"media_width"`
+	MediaHeight        int32               `json:"media_height"`
+	CanvasPlaced       bool                `json:"canvas_placed"`
+	CanvasX            float64             `json:"canvas_x"`
+	CanvasY            float64             `json:"canvas_y"`
+	CanvasW            float64             `json:"canvas_w"`
+	EnrichmentStatus   string              `json:"enrichment_status"`
+	RawMeta            []byte              `json:"raw_meta"`
+	SearchVector       interface{}         `json:"search_vector"`
+	CreatedAt          time.Time           `json:"created_at"`
+	UpdatedAt          time.Time           `json:"updated_at"`
+	MediaSha256        string              `json:"media_sha256"`
+	Embedding          *pgvector_go.Vector `json:"embedding"`
+	EmbeddingStatus    string              `json:"embedding_status"`
+	EmbeddingModel     string              `json:"embedding_model"`
+	EmbeddingUpdatedAt *time.Time          `json:"embedding_updated_at"`
 }
 
 type Section struct {

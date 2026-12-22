@@ -215,7 +215,7 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 
 	sid := shortid.New(6)
 	mediaKey := shortid.New(16)
-	var mediaPath, thumbPath string
+	var mediaPath, thumbPath, mediaSHA string
 	var mediaW, mediaH int32
 	if extracted.ImageURL != "" && s.Media != nil {
 		rc, dlErr := s.Extractor.DownloadImage(ctx, extracted.ImageURL, extracted.URL)
@@ -227,6 +227,7 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 			} else {
 				mediaPath = stored.MediaPath
 				thumbPath = stored.ThumbPath
+				mediaSHA = stored.SHA256
 				mediaW = int32(stored.Width)
 				mediaH = int32(stored.Height)
 			}
@@ -260,6 +261,7 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 		Tags:             NormalizeTags(in.Tags),
 		MediaPath:        mediaPath,
 		ThumbPath:        thumbPath,
+		MediaSha256:      mediaSHA,
 		MediaWidth:       mediaW,
 		MediaHeight:      mediaH,
 		CanvasPlaced:     false,
@@ -372,6 +374,7 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 		Tags:             NormalizeTags(in.Tags),
 		MediaPath:        stored.MediaPath,
 		ThumbPath:        stored.ThumbPath,
+		MediaSha256:      stored.SHA256,
 		MediaWidth:       int32(stored.Width),
 		MediaHeight:      int32(stored.Height),
 		CanvasPlaced:     false,

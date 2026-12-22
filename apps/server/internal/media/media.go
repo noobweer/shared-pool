@@ -2,6 +2,8 @@ package media
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -9,6 +11,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,12 +24,12 @@ import (
 )
 
 const (
-	MaxFullDim   = 2400
-	MaxThumbDim  = 640
-	MaxRawBytes  = 25 << 20 // 25MB
-	MaxInputDim  = 12000
-	MaxInputPix  = 36_000_000 // 36MP decompression bomb guard
-	fullJPEGQual = 86
+	MaxFullDim    = 2400
+	MaxThumbDim   = 640
+	MaxRawBytes   = 25 << 20 // 25MB
+	MaxInputDim   = 12000
+	MaxInputPix   = 36_000_000 // 36MP decompression bomb guard
+	fullJPEGQual  = 86
 	thumbJPEGQual = 82
 )
 
@@ -41,8 +44,15 @@ var (
 type StoredMedia struct {
 	MediaPath string
 	ThumbPath string
+	SHA256    string
 	Width     int
 	Height    int
+}
+
+// HashBytes returns the lowercase hex SHA-256 digest of raw image bytes.
+func HashBytes(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 type Store struct {
@@ -154,9 +164,56 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 	return &StoredMedia{
 		MediaPath: relDir + "/" + fullName,
 		ThumbPath: relDir + "/" + thumbName,
+		SHA256:    HashBytes(raw),
 		Width:     b.Dx(),
 		Height:    b.Dy(),
 	}, nil
+}
+
+// CleanOrphans deletes stored image files and stale temp files under RootDir that are not in keep
+// and whose modification time is older than minAge.
+func (s *Store) CleanOrphans(keep map[string]struct{}, minAge time.Duration) (int, error) {
+	cutoff := time.Now().Add(-minAge)
+	removed := 0
+	err := filepath.WalkDir(s.RootDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if info.ModTime().After(cutoff) {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".sp-media-") {
+			if rmErr := os.Remove(path); rmErr == nil {
+				removed++
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(s.RootDir, path)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if _, ok := keep[rel]; ok {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		switch ext {
+		case ".webp", ".jpg", ".jpeg", ".png", ".gif":
+			if rmErr := os.Remove(path); rmErr == nil {
+				removed++
+			}
+		}
+		return nil
+	})
+	return removed, err
 }
 
 func (s *Store) Delete(relPaths ...string) {
