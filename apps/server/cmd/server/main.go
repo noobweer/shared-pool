@@ -62,8 +62,9 @@ func main() {
 	ext := extract.New()
 	poolSvc := pool.NewService(dbPool, queries, ext, mediaStore, aiSvc)
 	poolSvc.SetEvents(eventBroker)
+	publicBaseURL := strings.TrimSpace(cfg.PublicBaseURL)
 	tgBot := telegram.New(cfg.TelegramBotToken, authSvc, poolSvc)
-	tgBot.SetPublicBaseURL(cfg.PublicBaseURL)
+	tgBot.SetPublicBaseURL(publicBaseURL)
 
 	var wg sync.WaitGroup
 	wg.Add(3)
@@ -84,8 +85,8 @@ func main() {
 		AuthSvc:       authSvc,
 		PoolSvc:       poolSvc,
 		Events:        eventBroker,
-		PublicBaseURL: cfg.PublicBaseURL,
-		SecureCookies: strings.HasPrefix(strings.ToLower(cfg.PublicBaseURL), "https://"),
+		PublicBaseURL: publicBaseURL,
+		SecureCookies: strings.HasPrefix(strings.ToLower(publicBaseURL), "https://"),
 	}
 
 	mux := http.NewServeMux()
@@ -104,8 +105,8 @@ func main() {
 	}
 
 	authLimiter := auth.NewIPRateLimiter(20, 10)
-	csrfGuardedMux := withSessionCSRFGuard(cfg.PublicBaseURL, mux)
-	handler := withRecover(withRequestLog(withHTTPDeadlines(withCORS(cfg.PublicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux))))))
+	csrfGuardedMux := withSessionCSRFGuard(publicBaseURL, mux)
+	handler := withRecover(withRequestLog(withHTTPDeadlines(withCORS(publicBaseURL, withAuthRateLimit(authLimiter, auth.Middleware(queries)(csrfGuardedMux))))))
 
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -115,20 +116,33 @@ func main() {
 		MaxHeaderBytes:    1 << 20,
 	}
 
+	serverErrCh := make(chan error, 1)
 	go func() {
 		slog.Info("shared-pool server listening", "addr", "http://localhost:"+cfg.Port, "docs", "http://localhost:"+cfg.Port+"/docs", "mcp", "http://localhost:"+cfg.Port+"/mcp")
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("server error", "err", err)
-			os.Exit(1)
+			serverErrCh <- err
 		}
 	}()
 
-	<-ctx.Done()
+	var serveErr error
+	select {
+	case <-ctx.Done():
+	case serveErr = <-serverErrCh:
+		slog.Error("server error", "err", serveErr)
+		stop()
+	}
+
 	eventBroker.Close()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	_ = httpServer.Shutdown(shutdownCtx)
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		slog.Error("http server shutdown error", "err", err)
+	}
 	wg.Wait()
+	if serveErr != nil {
+		dbPool.Close()
+		os.Exit(1)
+	}
 }
 
 func exportOpenAPISchema(path string) {

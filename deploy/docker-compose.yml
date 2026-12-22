@@ -1,9 +1,16 @@
 name: shared-pool
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
     restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sharedpool}
       POSTGRES_USER: ${POSTGRES_USER:-sharedpool}
@@ -23,6 +30,8 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.server
     restart: unless-stopped
+    stop_grace_period: 35s
+    logging: *default-logging
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,6 +61,7 @@ services:
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       server:
         condition: service_healthy

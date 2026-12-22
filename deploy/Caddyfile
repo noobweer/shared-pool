@@ -9,6 +9,8 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	}
 
 	handle /healthz {
@@ -23,8 +25,8 @@
 		}
 	}
 
-	# Proxy REST API, auth-gated media, and OpenAPI docs
-	@backend path /api/* /media/* /docs /docs/* /openapi /openapi* /schemas/*
+	# Proxy REST API and auth-gated media (API docs/OpenAPI stay private)
+	@backend path /api/* /media/*
 	handle @backend {
 		reverse_proxy {$API_UPSTREAM:server:8080}
 	}
@@ -34,14 +36,16 @@
 		encode zstd gzip
 		root * /srv
 
-		@assets path /assets/*
-		header @assets Cache-Control "public, max-age=31536000, immutable"
+		route {
+			@assets path /assets/*
+			header @assets Cache-Control "public, max-age=31536000, immutable"
 
-		try_files {path} /index.html
+			try_files {path} /index.html
 
-		@html path /index.html /
-		header @html Cache-Control "no-cache"
+			@html path /index.html /
+			header @html Cache-Control "no-cache"
 
-		file_server
+			file_server
+		}
 	}
 }

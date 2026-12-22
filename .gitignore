@@ -11,10 +11,12 @@ apps/server/tmp/
 
 # Local runtime & secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 /data/
 /media/
+apps/server/data/
+apps/server/media/
 
 # Generated artifacts (re-generated via scripts)
 *.log
