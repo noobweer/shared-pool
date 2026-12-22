@@ -106,8 +106,15 @@ async function executeSearch(q: string) {
   loading.value = true
   searchError.value = false
   try {
+    const trimmed = q.trim()
     const { data, error } = await api.GET('/api/v1/items', {
-      params: { query: { q: q.trim() || undefined, mode: searchMode.value, limit: 12 } },
+      params: {
+        query: {
+          q: trimmed || undefined,
+          mode: searchMode.value,
+          limit: trimmed ? 12 : 3,
+        },
+      },
       signal: controller.signal,
     })
     if (controller.signal.aborted) return

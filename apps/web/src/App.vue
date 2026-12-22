@@ -275,13 +275,21 @@ function isEditableTarget(el: EventTarget | null): boolean {
 
 useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   if (!currentUser.value) return
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+  if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'k' || e.code === 'KeyK')) {
     e.preventDefault()
     app.commandOpen = !app.commandOpen
     return
   }
   if (!isEditableTarget(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    if (e.key.toLowerCase() === 'n' && !app.hasOpenOverlay) {
+    if (
+      !app.hasOpenOverlay &&
+      (e.key === '/' || e.key.toLowerCase() === 'k' || e.code === 'KeyK')
+    ) {
+      e.preventDefault()
+      app.commandOpen = true
+      return
+    }
+    if ((e.key.toLowerCase() === 'n' || e.code === 'KeyN') && !app.hasOpenOverlay) {
       e.preventDefault()
       app.openQuickAdd()
     }
