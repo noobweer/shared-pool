@@ -3,7 +3,7 @@ import type { Item, Space, User } from '@shared-pool/api-client'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { useDebounce, useEventListener } from '@vueuse/core'
 import { TooltipProvider } from 'reka-ui'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Toaster, toast } from 'vue-sonner'
 import AiTriageModal from '@/components/AiTriageModal.vue'
 import AuthView from '@/components/AuthView.vue'
@@ -20,7 +20,8 @@ import SpaceCanvas from '@/components/SpaceCanvas.vue'
 import TopChrome from '@/components/TopChrome.vue'
 import { useRealtimeSync } from '@/composables/useRealtimeSync'
 import { useTheme } from '@/composables/useTheme'
-import { api, setUnauthorizedHandler, uploadImageItem } from '@/lib/api'
+import { useUrlSync } from '@/composables/useUrlSync'
+import { api, setUnauthorizedHandler, toApiError, uploadImageItem } from '@/lib/api'
 import { useAppStore } from '@/stores/app'
 import SolarGalleryAddLinear from '~icons/solar/gallery-add-linear'
 
@@ -59,11 +60,11 @@ function consumeItemDeepLink() {
   const params = new URLSearchParams(window.location.search)
   const itemRef = params.get('item')?.trim()
   if (!itemRef) return
-  app.openItem(itemRef.replace(/^pool:/, ''))
+  app.openItem(itemRef.replace(/^pool:/i, ''))
   params.delete('item')
   const qs = params.toString()
   window.history.replaceState(
-    {},
+    window.history.state,
     '',
     qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
   )
@@ -100,8 +101,6 @@ useEventListener(window, 'dragend', () => {
   dragOverActive.value = false
 })
 
-// bootApp is invoked inside the onMounted hook above.
-
 const debouncedQuery = useDebounce(
   computed(() => app.searchQuery),
   180,
@@ -111,8 +110,8 @@ const spacesQuery = useQuery({
   queryKey: ['spaces'],
   enabled: computed(() => currentUser.value !== null),
   queryFn: async () => {
-    const { data, error } = await api.GET('/api/v1/spaces')
-    if (error) throw error
+    const { data, error, response } = await api.GET('/api/v1/spaces')
+    if (error) throw toApiError(error, response, 'Failed to load spaces')
     return data.spaces
   },
 })
@@ -125,9 +124,9 @@ const itemsQuery = useQuery({
     app.activeTag,
     debouncedQuery.value,
   ]),
-  enabled: computed(() => currentUser.value !== null),
+  enabled: computed(() => currentUser.value !== null && app.viewMode === 'list'),
   queryFn: async () => {
-    const { data, error } = await api.GET('/api/v1/items', {
+    const { data, error, response } = await api.GET('/api/v1/items', {
       params: {
         query: {
           space_id: app.activeSpaceId !== 'all' ? app.activeSpaceId : undefined,
@@ -138,43 +137,47 @@ const itemsQuery = useQuery({
         },
       },
     })
-    if (error) throw error
+    if (error) throw toApiError(error, response, 'Failed to load items')
     return data.items
   },
 })
 
 const tagsQuery = useQuery({
   queryKey: computed(() => ['tags', app.activeSpaceId]),
-  enabled: computed(() => currentUser.value !== null),
+  enabled: computed(() => currentUser.value !== null && app.viewMode === 'list'),
   queryFn: async () => {
-    const { data, error } = await api.GET('/api/v1/tags', {
+    const { data, error, response } = await api.GET('/api/v1/tags', {
       params: { query: { space_id: app.activeSpaceId !== 'all' ? app.activeSpaceId : undefined } },
     })
-    if (error) throw error
+    if (error) throw toApiError(error, response, 'Failed to load tags')
     return data.tags
   },
 })
 
 const sectionsQuery = useQuery({
   queryKey: computed(() => ['sections', app.activeSpaceId]),
-  enabled: computed(() => currentUser.value !== null && app.activeSpaceId !== 'all'),
+  enabled: computed(
+    () => currentUser.value !== null && app.viewMode === 'canvas' && app.activeSpaceId !== 'all',
+  ),
   queryFn: async () => {
-    const { data, error } = await api.GET('/api/v1/spaces/{space_id}/sections', {
+    const { data, error, response } = await api.GET('/api/v1/spaces/{space_id}/sections', {
       params: { path: { space_id: app.activeSpaceId } },
     })
-    if (error) throw error
+    if (error) throw toApiError(error, response, 'Failed to load sections')
     return data.sections
   },
 })
 
 const canvasItemsQuery = useQuery({
   queryKey: computed(() => ['canvas-items', app.activeSpaceId]),
-  enabled: computed(() => currentUser.value !== null && app.activeSpaceId !== 'all'),
+  enabled: computed(
+    () => currentUser.value !== null && app.viewMode === 'canvas' && app.activeSpaceId !== 'all',
+  ),
   queryFn: async () => {
-    const { data, error } = await api.GET('/api/v1/items', {
+    const { data, error, response } = await api.GET('/api/v1/items', {
       params: { query: { space_id: app.activeSpaceId, limit: 200 } },
     })
-    if (error) throw error
+    if (error) throw toApiError(error, response, 'Failed to load canvas items')
     return data.items
   },
 })
@@ -189,6 +192,12 @@ const editingSpace = computed(() => spaces.value.find((s) => s.id === app.editin
 const totalItems = computed(() => spaces.value.reduce((acc, s) => acc + s.item_count, 0))
 const hasActiveFilters = computed(
   () => app.activeKind !== 'all' || app.activeTag !== null || app.searchQuery.trim() !== '',
+)
+
+useUrlSync(
+  app,
+  spaces,
+  computed(() => currentUser.value !== null),
 )
 
 function clearLibraryFilters() {
@@ -223,19 +232,10 @@ const fallbackItemQuery = useQuery({
       app.closeItem()
       return null
     }
-    if (error) throw error
+    if (error) throw toApiError(error, response, 'Failed to load item')
     return data.item
   },
 })
-
-watch(
-  () => fallbackItemQuery.error.value,
-  (err) => {
-    if ((err as { status?: number } | null)?.status === 404) {
-      app.closeItem()
-    }
-  },
-)
 
 const selectedItem = computed(() => localSelectedItem.value ?? fallbackItemQuery.data.value ?? null)
 
@@ -254,7 +254,6 @@ function handleLogout() {
 function onAuthenticated(user: User) {
   currentUser.value = user
   initialized.value = true
-  invalidateLibrary()
   consumeItemDeepLink()
 }
 
@@ -346,13 +345,26 @@ async function handleDrop(e: DragEvent) {
   if (files.length === 0) return
   const targetSpace = app.activeSpaceId !== 'all' ? app.activeSpaceId : undefined
   const toastId = toast.loading(`Uploading ${files.length} image(s)…`)
-  try {
-    for (const file of files) {
+  let savedCount = 0
+  let failedCount = 0
+  for (const file of files) {
+    try {
       await uploadImageItem({ file, spaceId: targetSpace })
+      savedCount++
+    } catch {
+      failedCount++
     }
+  }
+  if (savedCount > 0) {
     invalidateLibrary()
-    toast.success(`Saved ${files.length} image(s)`, { id: toastId })
-  } catch {
+  }
+  if (failedCount === 0) {
+    toast.success(`Saved ${savedCount} image(s)`, { id: toastId })
+  } else if (savedCount > 0) {
+    toast.warning(`Saved ${savedCount} of ${files.length} image(s); ${failedCount} failed`, {
+      id: toastId,
+    })
+  } else {
     toast.error('Upload failed', { id: toastId })
   }
 }

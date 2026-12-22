@@ -22,45 +22,52 @@ const emit = defineEmits<{
 const loading = ref(false)
 const loadError = ref(false)
 const applying = ref(false)
-const mode = ref('')
 const suggestions = ref<TriageSuggestion[]>([])
 const overrides = reactive<Record<string, string>>({})
+let triageSeq = 0
 
 const destinationSpaces = computed(() => props.spaces.filter((s) => !s.is_inbox))
 
 async function loadTriage() {
+  const seq = ++triageSeq
   loading.value = true
   loadError.value = false
   suggestions.value = []
+  Object.keys(overrides).forEach((k) => delete overrides[k])
   try {
     const { data, error } = await api.POST('/api/v1/ai/triage-inbox')
+    if (seq !== triageSeq) return
     if (error || !data) {
       loadError.value = true
       toast.error('Failed to analyze Inbox')
       return
     }
-    mode.value = data.mode
     suggestions.value = data.suggestions ?? []
     for (const s of suggestions.value) {
       overrides[s.item_id] = s.target_space_id
     }
   } catch {
+    if (seq !== triageSeq) return
     loadError.value = true
     toast.error('Network error analyzing Inbox')
   } finally {
-    loading.value = false
+    if (seq === triageSeq) loading.value = false
   }
 }
 
 watch(
   () => props.open,
   (isOpen) => {
-    if (isOpen) loadTriage()
+    if (isOpen) {
+      loadTriage()
+    } else {
+      triageSeq++
+    }
   },
 )
 
 async function applyAll() {
-  if (suggestions.value.length === 0) return
+  if (suggestions.value.length === 0 || applying.value || loading.value) return
   applying.value = true
   const inboxSpace = props.spaces.find((s) => s.is_inbox)
   const moves = suggestions.value.map((s) => ({
@@ -85,24 +92,30 @@ async function applyAll() {
         ? {
             label: 'Undo',
             onClick: async () => {
-              const { error: undoErr } = await api.POST('/api/v1/ai/apply-triage', {
-                body: {
-                  moves: moves.map((m) => ({
-                    item_id: m.item_id,
-                    target_space_id: inboxSpace.id,
-                  })),
-                },
-              })
-              if (undoErr) {
+              try {
+                const { error: undoErr } = await api.POST('/api/v1/ai/apply-triage', {
+                  body: {
+                    moves: moves.map((m) => ({
+                      item_id: m.item_id,
+                      target_space_id: inboxSpace.id,
+                    })),
+                  },
+                })
+                if (undoErr) {
+                  toast.error('Failed to restore items to Inbox')
+                  return
+                }
+                emit('applied')
+                toast.success('Returned items to Inbox')
+              } catch {
                 toast.error('Failed to restore items to Inbox')
-                return
               }
-              emit('applied')
-              toast.success('Returned items to Inbox')
             },
           }
         : undefined,
     })
+  } catch {
+    toast.error('Network error moving items')
   } finally {
     applying.value = false
   }

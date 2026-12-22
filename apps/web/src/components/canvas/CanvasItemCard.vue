@@ -4,7 +4,7 @@ import { ref, watch } from 'vue'
 import type { ItemRect } from '@/components/canvas/canvasMath'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
-import { resolveMediaUrl } from '@/lib/api'
+import { resolveMediaUrl, safeHttpUrl } from '@/lib/api'
 import SolarArrowRightUpLinear from '~icons/solar/arrow-right-up-linear'
 import SolarCheckCircleBoldDuotone from '~icons/solar/check-circle-bold-duotone'
 import SolarCopyLinear from '~icons/solar/copy-linear'
@@ -26,14 +26,15 @@ const emit = defineEmits<{
 
 const imgFailed = ref(false)
 watch(
-  () => props.item.thumb_url || props.item.media_url,
+  () => [props.item.id, props.item.thumb_url, props.item.media_url],
   () => {
     imgFailed.value = false
   },
 )
 
 function openExternal() {
-  if (props.item.url) window.open(props.item.url, '_blank', 'noopener,noreferrer')
+  const safe = safeHttpUrl(props.item.url)
+  if (safe) window.open(safe, '_blank', 'noopener,noreferrer')
 }
 </script>
 

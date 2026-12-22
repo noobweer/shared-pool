@@ -46,6 +46,12 @@ function switchView(mode: 'list' | 'canvas') {
   }
   app.setViewMode(mode)
 }
+
+const spaceLabel = computed(() => {
+  if (app.activeSpaceId === 'all') return 'All Pool'
+  if (currentSpace.value) return currentSpace.value.name
+  return props.spaces.length === 0 ? 'Space' : 'All Pool'
+})
 </script>
 
 <template>
@@ -67,17 +73,23 @@ function switchView(mode: 'list' | 'canvas') {
         <PopoverTrigger as-child>
           <button
             type="button"
-            :aria-label="`${currentSpace ? currentSpace.name : 'All Pool'} — switch space`"
+            :aria-label="`${spaceLabel} — switch space`"
             class="flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13.5px] font-medium text-[var(--fg-primary)] transition-colors duration-140 hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] sm:gap-2 sm:px-3"
           >
             <KindIcon :name="currentSpace?.icon ?? 'all'" :active="true" size="size-4 shrink-0" />
             <span class="max-w-[100px] truncate sm:max-w-[200px]">
-              {{ currentSpace ? currentSpace.name : 'All Pool' }}
+              {{ spaceLabel }}
             </span>
             <span
               class="hidden font-mono text-[12px] text-[var(--fg-muted)] tabular-nums sm:inline"
             >
-              {{ currentSpace ? currentSpace.item_count : totalItems }}
+              {{
+                currentSpace
+                  ? currentSpace.item_count
+                  : app.activeSpaceId === 'all'
+                    ? totalItems
+                    : '—'
+              }}
             </span>
             <SolarAltArrowDownLinear
               aria-hidden="true"

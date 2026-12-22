@@ -1,5 +1,12 @@
 import type { Item, Section } from '@shared-pool/api-client'
 
+export const DEFAULT_CARD_W = 280
+export const EST_CARD_H = 220
+export const CARD_CENTER_OFFSET_Y = 80
+export const SECTION_HEADER_H = 40
+export const MIN_SECTION_W = 280
+export const MIN_SECTION_H = 200
+
 export interface Rect2D {
   x: number
   y: number
@@ -78,7 +85,7 @@ export function computeFitCamera(
     minX = Math.min(minX, r.x)
     minY = Math.min(minY, r.y)
     maxX = Math.max(maxX, r.x + r.w)
-    maxY = Math.max(maxY, r.y + 260)
+    maxY = Math.max(maxY, r.y + EST_CARD_H + 40)
   }
 
   if (!Number.isFinite(minX)) {
@@ -118,8 +125,9 @@ export function findContainingSection(
 }
 
 export function itemMatchesSearch(it: Item, term: string): boolean {
-  if (!term) return true
+  const q = term.trim().toLowerCase()
+  if (!q) return true
   const hay =
     `${it.title} ${it.user_note} ${it.user_note_en} ${it.domain} ${(it.tags ?? []).join(' ')}`.toLowerCase()
-  return hay.includes(term)
+  return hay.includes(q)
 }

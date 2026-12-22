@@ -29,10 +29,11 @@ const loadError = ref(false)
 const applying = ref(false)
 const plan = ref<AutoOrganizePlan | null>(null)
 const hasUnplaced = computed(() => props.items.some((i) => !i.canvas_placed))
-let suppressModeWatch = false
+let planSeq = 0
 
 async function generatePlan() {
   if (!props.spaceId || props.spaceId === 'all') return
+  const seq = ++planSeq
   loading.value = true
   loadError.value = false
   plan.value = null
@@ -41,6 +42,7 @@ async function generatePlan() {
       params: { path: { space_id: props.spaceId } },
       body: { only_unplaced: onlyUnplaced.value },
     })
+    if (seq !== planSeq) return
     if (error || !data) {
       loadError.value = true
       toast.error('Could not build layout plan')
@@ -48,10 +50,11 @@ async function generatePlan() {
     }
     plan.value = data.plan
   } catch {
+    if (seq !== planSeq) return
     loadError.value = true
     toast.error('Network error building layout plan')
   } finally {
-    loading.value = false
+    if (seq === planSeq) loading.value = false
   }
 }
 
@@ -59,33 +62,38 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
-      suppressModeWatch = true
       onlyUnplaced.value = true
-      suppressModeWatch = false
       if (hasUnplaced.value) {
         generatePlan()
       } else {
+        planSeq++
+        loading.value = false
+        loadError.value = false
         plan.value = null
       }
+    } else {
+      planSeq++
     }
   },
 )
 
-watch(onlyUnplaced, () => {
-  if (!props.open || suppressModeWatch) return
-  if (onlyUnplaced.value && !hasUnplaced.value) {
+function setOnlyUnplaced(next: boolean) {
+  if (loading.value || applying.value || next === onlyUnplaced.value) return
+  onlyUnplaced.value = next
+  if (!props.open) return
+  if (next && !hasUnplaced.value) {
     plan.value = null
     return
   }
   generatePlan()
-})
+}
 
 function itemTitle(id: string) {
   return props.items.find((i) => i.id === id)?.title ?? id.slice(0, 8)
 }
 
 async function applyPlan() {
-  if (!plan.value) return
+  if (!plan.value || applying.value || loading.value) return
   applying.value = true
 
   // Capture undo snapshot before applying
@@ -123,24 +131,32 @@ async function applyPlan() {
       action: {
         label: 'Undo',
         onClick: async () => {
-          for (const secId of createdSectionIDs) {
-            await api.DELETE('/api/v1/sections/{id}', { params: { path: { id: secId } } })
-          }
-          const { error: undoErr } = await api.POST('/api/v1/canvas/batch', {
-            body: { items: prevItems, sections: prevSections },
-          })
-          if (undoErr) {
+          try {
+            let deleteErrors = 0
+            for (const secId of createdSectionIDs) {
+              const { error: delErr } = await api.DELETE('/api/v1/sections/{id}', {
+                params: { path: { id: secId } },
+              })
+              if (delErr) deleteErrors++
+            }
+            const { error: undoErr } = await api.POST('/api/v1/canvas/batch', {
+              body: { items: prevItems, sections: prevSections },
+            })
+            if (undoErr || deleteErrors > 0) {
+              emit('applied')
+              toast.error('Could not fully restore previous layout')
+              return
+            }
+            emit('applied')
+            toast.success('Layout restored')
+          } catch {
             toast.error('Could not restore previous layout')
-            return
           }
-          queryClient.invalidateQueries({ queryKey: ['items'] })
-          queryClient.invalidateQueries({ queryKey: ['canvas-items'] })
-          queryClient.invalidateQueries({ queryKey: ['sections'] })
-          queryClient.invalidateQueries({ queryKey: ['spaces'] })
-          toast.success('Layout restored')
         },
       },
     })
+  } catch {
+    toast.error('Network error applying layout')
   } finally {
     applying.value = false
   }
@@ -177,11 +193,16 @@ async function applyPlan() {
 
         <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain p-5">
           <div v-if="hasUnplaced" class="flex items-center justify-between gap-2 text-[13px]">
-            <label class="flex cursor-pointer items-center gap-2 text-[var(--fg-secondary)]">
+            <label
+              class="flex items-center gap-2 text-[var(--fg-secondary)]"
+              :class="loading || applying ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'"
+            >
               <input
-                v-model="onlyUnplaced"
+                :checked="onlyUnplaced"
+                :disabled="loading || applying"
                 type="checkbox"
                 class="size-4 accent-[var(--focus-ring)]"
+                @change="setOnlyUnplaced(($event.target as HTMLInputElement).checked)"
               />
               <span>Only organize unplaced items</span>
             </label>
@@ -221,7 +242,7 @@ async function applyPlan() {
             <button
               type="button"
               class="pressable mt-4 h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
-              @click="onlyUnplaced = false"
+              @click="setOnlyUnplaced(false)"
             >
               Re-organize entire canvas
             </button>
@@ -265,7 +286,8 @@ async function applyPlan() {
         >
           <button
             type="button"
-            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)]"
+            :disabled="applying"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
             @click="emit('update:open', false)"
           >
             Cancel

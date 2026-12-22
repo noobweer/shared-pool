@@ -69,8 +69,15 @@ const tagsScrollRef = ref<HTMLElement | null>(null)
 const { maskStyle: kindsMaskStyle, update: updateKindsMask } = useEdgeFadeMask(kindsScrollRef)
 const { maskStyle: tagsMaskStyle, update: updateTagsMask } = useEdgeFadeMask(tagsScrollRef)
 
+const visibleTags = computed(() => {
+  const top = props.tags.slice(0, 20)
+  if (!app.activeTag || top.some((t) => t.tag === app.activeTag)) return top
+  const activeMatch = props.tags.find((t) => t.tag === app.activeTag)
+  return [activeMatch ?? { tag: app.activeTag, count: 0 }, ...top]
+})
+
 watch(
-  () => props.tags.length,
+  () => visibleTags.value.map((t) => `${t.tag}:${t.count}`).join(','),
   () => nextTick(updateTagsMask),
 )
 
@@ -150,13 +157,13 @@ function toggleTag(tag: string, e: MouseEvent) {
 
     <!-- Scrollable tag filter chips with dynamic left/right fade -->
     <div
-      v-if="tags.length > 0"
+      v-if="visibleTags.length > 0"
       ref="tagsScrollRef"
       :style="tagsMaskStyle"
       class="-mx-1 -my-1 flex min-w-0 items-center gap-1.5 overflow-x-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <button
-        v-for="t in tags.slice(0, 20)"
+        v-for="t in visibleTags"
         :key="t.tag"
         type="button"
         :aria-pressed="app.activeTag === t.tag"

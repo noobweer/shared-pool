@@ -4,7 +4,7 @@ import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } f
 import { ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
-import KindIcon from '@/components/ui/KindIcon.vue'
+import SpaceIconPicker from '@/components/ui/SpaceIconPicker.vue'
 import { api } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 
@@ -18,25 +18,14 @@ const emit = defineEmits<{
 }>()
 
 const name = ref('')
+const icon = ref('layers')
+const loading = ref(false)
 const nameInputRef = ref<HTMLInputElement | null>(null)
 
 function onOpenAutoFocus(e: Event) {
   e.preventDefault()
   nameInputRef.value?.focus()
 }
-const icon = ref('layers')
-const loading = ref(false)
-
-const iconOptions = [
-  'layers',
-  'smartphone',
-  'monitor',
-  'bookmark',
-  'code',
-  'folder',
-  'star',
-  'image',
-]
 
 watch(
   () => props.open,
@@ -49,19 +38,21 @@ watch(
 )
 
 async function submit() {
-  if (!name.value.trim()) return
+  if (loading.value || !name.value.trim()) return
   loading.value = true
   try {
     const { data, error } = await api.POST('/api/v1/spaces', {
       body: { name: name.value.trim(), icon: icon.value },
     })
     if (error || !data) {
-      toast.error('Failed to create space')
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to create space')
       return
     }
     emit('created', data.space)
     emit('update:open', false)
     toast.success(`Created ${data.space.name}`)
+  } catch {
+    toast.error('Network error creating space')
   } finally {
     loading.value = false
   }
@@ -111,24 +102,7 @@ async function submit() {
             <span class="mb-1.5 block text-[12px] font-medium text-[var(--fg-secondary)]">
               Icon
             </span>
-            <div class="grid grid-cols-8 gap-1.5">
-              <button
-                v-for="ic in iconOptions"
-                :key="ic"
-                type="button"
-                :aria-label="ic"
-                :aria-pressed="icon === ic"
-                class="pressable flex aspect-square w-full cursor-pointer items-center justify-center rounded-lg"
-                :class="
-                  icon === ic
-                    ? 'sp-active-pill'
-                    : 'bg-[var(--bg-subtle)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
-                "
-                @click="icon = ic"
-              >
-                <KindIcon :name="ic" :active="icon === ic" size="size-4" />
-              </button>
-            </div>
+            <SpaceIconPicker v-model="icon" />
           </div>
 
           <div class="flex justify-end pt-1">

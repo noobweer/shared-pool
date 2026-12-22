@@ -46,6 +46,10 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function setViewMode(mode: ViewMode) {
+    if (mode === 'canvas' && activeSpaceId.value === 'all') {
+      viewMode.value = 'list'
+      return
+    }
     viewMode.value = mode
   }
 

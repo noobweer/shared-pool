@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { User } from '@shared-pool/api-client'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AuthShowcase from '@/components/auth/AuthShowcase.vue'
 import BrandLogo from '@/components/ui/BrandLogo.vue'
 import { useTheme } from '@/composables/useTheme'
@@ -28,6 +28,16 @@ const initialInvite =
 
 const mode = ref<'setup' | 'login' | 'invite'>(
   !props.initialized ? 'setup' : initialInvite ? 'invite' : 'login',
+)
+watch(
+  () => props.initialized,
+  (isInit) => {
+    if (!isInit) {
+      mode.value = 'setup'
+    } else if (mode.value === 'setup') {
+      mode.value = initialInvite ? 'invite' : 'login'
+    }
+  },
 )
 const email = ref('')
 const password = ref('')
@@ -57,15 +67,11 @@ function scrubInviteParam() {
   params.delete('invite')
   const qs = params.toString()
   window.history.replaceState(
-    {},
+    window.history.state,
     '',
     qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
   )
 }
-
-onMounted(() => {
-  if (initialInvite) scrubInviteParam()
-})
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   const e = err as { detail?: string; errors?: { message?: string }[] } | undefined

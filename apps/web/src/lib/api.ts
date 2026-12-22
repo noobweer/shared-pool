@@ -4,6 +4,27 @@ export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\
 
 export const api = createPoolClient(API_BASE_URL)
 
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+export function toApiError(
+  error: unknown,
+  response?: Response,
+  fallback = 'Request failed',
+): ApiError {
+  const errObj = error as { detail?: string; title?: string; status?: number } | null
+  const status = response?.status ?? errObj?.status ?? 500
+  const message = errObj?.detail || errObj?.title || fallback
+  return new ApiError(status, message)
+}
+
 let unauthorizedHandler: (() => void) | null = null
 
 export function setUnauthorizedHandler(fn: (() => void) | null) {
@@ -24,9 +45,26 @@ api.use({
 
 export function resolveMediaUrl(path?: string | null): string {
   if (!path) return ''
-  if (/^(https?:|data:|blob:)/i.test(path)) return path
-  if (!API_BASE_URL) return path
-  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`
+  const trimmed = path.trim()
+  if (!trimmed) return ''
+  if (/^(https?:|blob:)/i.test(trimmed)) return trimmed
+  // Block scheme-relative (//evil.com) and non-HTTP schemes (data:, javascript:, etc.).
+  if (trimmed.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return ''
+  if (!API_BASE_URL) return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return `${API_BASE_URL}${trimmed.startsWith('/') ? trimmed : `/${trimmed}`}`
+}
+
+export function safeHttpUrl(raw?: string | null): string {
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw, window.location.origin)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString()
+    }
+  } catch {
+    // ignore malformed URLs
+  }
+  return ''
 }
 
 export async function uploadImageItem(payload: {
@@ -43,18 +81,18 @@ export async function uploadImageItem(payload: {
   if (payload.userNote) form.append('user_note', payload.userNote)
   if (payload.tags?.length) form.append('tags', payload.tags.join(','))
 
-  const res = await fetch(`${API_BASE_URL}/api/v1/items/upload`, {
-    method: 'POST',
-    credentials: 'include',
-    body: form,
+  const { data, error, response } = await api.POST('/api/v1/items/upload', {
+    body: {
+      file: payload.file as unknown as string,
+      space_id: payload.spaceId,
+      title: payload.title,
+      user_note: payload.userNote,
+      tags: payload.tags?.length ? payload.tags.join(',') : undefined,
+    },
+    bodySerializer: () => form,
   })
-  if (res.status === 401 && unauthorizedHandler) {
-    unauthorizedHandler()
+  if (error || !data?.item) {
+    throw toApiError(error, response, 'Upload failed')
   }
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Upload failed' }))
-    throw new Error(err.detail || 'Upload failed')
-  }
-  const data = (await res.json()) as { item: Item }
   return data.item
 }

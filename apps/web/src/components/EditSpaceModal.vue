@@ -18,7 +18,7 @@ import {
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
-import KindIcon from '@/components/ui/KindIcon.vue'
+import SpaceIconPicker from '@/components/ui/SpaceIconPicker.vue'
 import { api } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
@@ -33,6 +33,7 @@ const emit = defineEmits<{
   deleted: [id: string]
 }>()
 
+const displaySpace = ref<Space | null>(null)
 const name = ref('')
 const icon = ref('layers')
 const saving = ref(false)
@@ -40,21 +41,11 @@ const deleting = ref(false)
 const confirmDeleteOpen = ref(false)
 const nameInputRef = ref<HTMLInputElement | null>(null)
 
-const iconOptions = [
-  'layers',
-  'smartphone',
-  'monitor',
-  'bookmark',
-  'code',
-  'folder',
-  'star',
-  'image',
-]
-
 watch(
   () => props.space,
   (sp) => {
     if (!sp) return
+    displaySpace.value = sp
     name.value = sp.name
     icon.value = sp.icon || 'layers'
     confirmDeleteOpen.value = false
@@ -80,7 +71,7 @@ function onOpenAutoFocus(e: Event) {
 }
 
 async function submit() {
-  if (!props.space || !name.value.trim()) return
+  if (!props.space || saving.value || deleting.value || !name.value.trim()) return
   if (!isDirty.value) {
     emit('close')
     return
@@ -95,19 +86,21 @@ async function submit() {
       },
     })
     if (error || !data) {
-      toast.error('Failed to update space')
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to update space')
       return
     }
     emit('updated', data.space)
     emit('close')
     toast.success(`Updated "${data.space.name}"`)
+  } catch {
+    toast.error('Network error updating space')
   } finally {
     saving.value = false
   }
 }
 
 async function confirmDelete() {
-  if (!props.space || props.space.is_inbox) return
+  if (!props.space || props.space.is_inbox || deleting.value || saving.value) return
   deleting.value = true
   const targetId = props.space.id
   const targetName = props.space.name
@@ -117,12 +110,15 @@ async function confirmDelete() {
     })
     confirmDeleteOpen.value = false
     if (error) {
-      toast.error('Failed to delete space')
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to delete space')
       return
     }
     emit('deleted', targetId)
     emit('close')
     toast.success(`Deleted "${targetName}"`)
+  } catch {
+    confirmDeleteOpen.value = false
+    toast.error('Network error deleting space')
   } finally {
     deleting.value = false
   }
@@ -147,7 +143,7 @@ async function confirmDelete() {
           </IconButton>
         </div>
 
-        <form v-if="space" class="space-y-4" @submit.prevent="submit">
+        <form v-if="displaySpace" class="space-y-4" @submit.prevent="submit">
           <div>
             <label
               for="edit-space-name"
@@ -170,34 +166,17 @@ async function confirmDelete() {
             <span class="mb-1.5 block text-[12px] font-medium text-[var(--fg-secondary)]">
               Icon
             </span>
-            <div class="grid grid-cols-8 gap-1.5">
-              <button
-                v-for="ic in iconOptions"
-                :key="ic"
-                type="button"
-                :aria-label="ic"
-                :aria-pressed="icon === ic"
-                class="pressable flex aspect-square w-full cursor-pointer items-center justify-center rounded-lg"
-                :class="
-                  icon === ic
-                    ? 'sp-active-pill'
-                    : 'bg-[var(--bg-subtle)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
-                "
-                @click="icon = ic"
-              >
-                <KindIcon :name="ic" :active="icon === ic" size="size-4" />
-              </button>
-            </div>
+            <SpaceIconPicker v-model="icon" />
           </div>
 
           <div
             class="flex items-center justify-between gap-2 border-t border-[var(--border-hair)] pt-4"
           >
             <button
-              v-if="!space.is_inbox"
+              v-if="!displaySpace.is_inbox"
               type="button"
-              :disabled="deleting"
-              class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[var(--fg-muted)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)]"
+              :disabled="deleting || saving"
+              class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[var(--fg-muted)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)] disabled:opacity-50"
               @click="confirmDeleteOpen = true"
             >
               <SolarTrashBinMinimalisticLinear aria-hidden="true" class="size-4" />
@@ -207,7 +186,7 @@ async function confirmDelete() {
 
             <button
               type="submit"
-              :disabled="saving || !name.trim()"
+              :disabled="saving || deleting || !name.trim()"
               class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium disabled:opacity-50"
             >
               {{ saving ? 'Saving…' : 'Save' }}
@@ -228,13 +207,13 @@ async function confirmDelete() {
         class="sp-overlay sp-modal-content fixed top-1/2 left-1/2 z-[var(--z-popover)] w-[calc(100vw-32px)] max-w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-5"
       >
         <AlertDialogTitle class="text-[16px] font-semibold text-balance">
-          Delete "{{ space?.name }}"?
+          Delete "{{ displaySpace?.name }}"?
         </AlertDialogTitle>
         <AlertDialogDescription class="mt-1.5 text-[13.5px] text-[var(--fg-secondary)] text-pretty">
-          <template v-if="space && space.item_count > 0">
+          <template v-if="displaySpace && displaySpace.item_count > 0">
             This permanently deletes this space, its canvas sections, and all
             <strong class="font-semibold text-[var(--fg-primary)]"
-              >{{ space.item_count }} saved item(s)</strong
+              >{{ displaySpace.item_count }} saved item(s)</strong
             >
             inside it.
           </template>
@@ -244,14 +223,15 @@ async function confirmDelete() {
         </AlertDialogDescription>
         <div class="mt-5 flex justify-end gap-2">
           <AlertDialogCancel
-            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
+            :disabled="deleting"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
           >
             Cancel
           </AlertDialogCancel>
           <AlertDialogAction
             :disabled="deleting"
             class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white disabled:opacity-50"
-            @click="confirmDelete"
+            @click.prevent="confirmDelete"
           >
             {{ deleting ? 'Deleting…' : 'Delete space' }}
           </AlertDialogAction>

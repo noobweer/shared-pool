@@ -74,7 +74,11 @@ const sectionColorClasses: Record<string, string> = {
           type="text"
           aria-label="Section title"
           class="h-7 rounded-md bg-[var(--bg-surface)] px-2 text-[13px] font-semibold text-[var(--fg-primary)]"
-          @keydown.enter="emit('commitRename')"
+          @keydown.enter="
+            (e: KeyboardEvent) => {
+              if (!e.isComposing) emit('commitRename')
+            }
+          "
           @keydown.esc.stop="emit('cancelRename')"
           @blur="emit('commitRename')"
         />
@@ -114,7 +118,7 @@ const sectionColorClasses: Record<string, string> = {
       </div>
     </div>
 
-    <!-- Bottom-right resize grip (zoom-compensated hit target) -->
+    <!-- Bottom-right resize grip (zoom-compensated hit target & indicator) -->
     <div
       role="presentation"
       class="sp-sec-actions absolute right-0 bottom-0 cursor-nwse-resize rounded-br-2xl opacity-0 transition-opacity group-hover/sec:opacity-100"
@@ -125,7 +129,15 @@ const sectionColorClasses: Record<string, string> = {
       @pointerdown="emit('resizeStart', $event)"
     >
       <div
-        class="absolute right-1.5 bottom-1.5 size-2 rounded-br border-r-2 border-b-2 border-[var(--fg-muted)]"
+        class="absolute rounded-br border-[var(--fg-muted)]"
+        :style="{
+          right: 'calc(6px * var(--inv-zoom, 1))',
+          bottom: 'calc(6px * var(--inv-zoom, 1))',
+          width: 'calc(8px * var(--inv-zoom, 1))',
+          height: 'calc(8px * var(--inv-zoom, 1))',
+          borderRightWidth: 'calc(2px * var(--inv-zoom, 1))',
+          borderBottomWidth: 'calc(2px * var(--inv-zoom, 1))',
+        }"
       />
     </div>
   </div>

@@ -27,7 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const minimapRef = ref<HTMLElement | null>(null)
-let dragging = false
+let activePointerId: number | null = null
 
 const model = computed(() => {
   const vw = props.viewportWidth || 390
@@ -99,24 +99,56 @@ function emitWorldFromEvent(e: PointerEvent) {
 }
 
 function onPointerDown(e: PointerEvent) {
+  if (e.button !== 0 || activePointerId !== null) return
   e.stopPropagation()
-  dragging = true
-  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  activePointerId = e.pointerId
+  try {
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  } catch {
+    // ignore capture failure
+  }
   emitWorldFromEvent(e)
 }
 
 function onPointerMove(e: PointerEvent) {
-  if (!dragging) return
+  if (activePointerId === null || e.pointerId !== activePointerId) return
   emitWorldFromEvent(e)
 }
 
 function onPointerEnd(e: PointerEvent) {
-  if (!dragging) return
-  dragging = false
+  if (activePointerId === null || e.pointerId !== activePointerId) return
+  activePointerId = null
   try {
-    ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+    const el = e.currentTarget as HTMLElement
+    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
   } catch {
     // ignore
+  }
+}
+
+function onKeydown(e: KeyboardEvent) {
+  const step = e.shiftKey ? 320 : 120
+  const vw = props.viewportWidth || 390
+  const vh = props.viewportHeight || 800
+  const centerX = (-props.camX + vw / 2) / props.zoom
+  const centerY = (-props.camY + vh / 2) / props.zoom
+  switch (e.key) {
+    case 'ArrowLeft':
+      e.preventDefault()
+      emit('panToWorld', centerX - step / props.zoom, centerY)
+      break
+    case 'ArrowRight':
+      e.preventDefault()
+      emit('panToWorld', centerX + step / props.zoom, centerY)
+      break
+    case 'ArrowUp':
+      e.preventDefault()
+      emit('panToWorld', centerX, centerY - step / props.zoom)
+      break
+    case 'ArrowDown':
+      e.preventDefault()
+      emit('panToWorld', centerX, centerY + step / props.zoom)
+      break
   }
 }
 </script>
@@ -143,14 +175,17 @@ function onPointerEnd(e: PointerEvent) {
 
     <div
       ref="minimapRef"
+      tabindex="0"
       role="application"
-      aria-label="Canvas minimap — tap or drag to pan"
+      aria-label="Canvas minimap — drag or use arrow keys to pan"
       class="relative cursor-crosshair touch-none overflow-hidden rounded-xl bg-[var(--bg-subtle)]"
       :style="{ width: `${MINIMAP_W}px`, height: `${MINIMAP_H}px` }"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerEnd"
       @pointercancel="onPointerEnd"
+      @lostpointercapture="onPointerEnd"
+      @keydown="onKeydown"
     >
       <div
         v-for="s in model.sections"

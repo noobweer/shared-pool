@@ -32,12 +32,12 @@ const emit = defineEmits<{
 
   <!-- Inbox AI Triage Bar -->
   <div
-    v-if="activeSpace?.is_inbox && items.length > 0"
+    v-if="activeSpace?.is_inbox && activeSpace.item_count > 0"
     class="flex w-full items-center justify-between gap-3 px-4 pb-4 sm:px-6"
   >
     <div class="flex items-center gap-2 text-[13px] text-[var(--fg-secondary)]">
       <span class="font-mono text-[12px] text-[var(--fg-primary)] tabular-nums">
-        {{ items.length }}
+        {{ activeSpace.item_count }}
       </span>
       <span>unsorted item(s) in Inbox</span>
     </div>
