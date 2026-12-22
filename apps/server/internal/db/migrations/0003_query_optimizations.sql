@@ -27,6 +27,7 @@ CREATE INDEX IF NOT EXISTS idx_items_section_canvas ON items(section_id, canvas_
 DROP INDEX IF EXISTS idx_items_section_id;
 
 CREATE INDEX IF NOT EXISTS idx_items_enrichment_pending ON items(created_at ASC, created_by) WHERE enrichment_status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_items_enrichment_user_pending ON items(created_by, created_at ASC) WHERE enrichment_status = 'pending';
 CREATE INDEX IF NOT EXISTS idx_items_enrichment_processing ON items(updated_at) WHERE enrichment_status = 'processing';
 CREATE INDEX IF NOT EXISTS idx_items_enrichment_user_active ON items(created_by) WHERE enrichment_status IN ('pending', 'processing');
 

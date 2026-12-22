@@ -136,7 +136,7 @@ function openExternal() {
       </IconButton>
 
       <IconButton
-        v-if="item.url"
+        v-if="safeHttpUrl(item.url)"
         label="Open link in new tab"
         size="sm"
         class="sp-active-pill rounded-lg"

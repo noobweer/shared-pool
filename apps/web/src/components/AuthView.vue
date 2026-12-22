@@ -69,7 +69,7 @@ function scrubInviteParam() {
   window.history.replaceState(
     window.history.state,
     '',
-    qs ? `${window.location.pathname}?${qs}` : window.location.pathname,
+    `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`,
   )
 }
 

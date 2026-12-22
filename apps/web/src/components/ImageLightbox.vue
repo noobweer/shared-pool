@@ -103,9 +103,16 @@ function onPointerDown(e: PointerEvent) {
     touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (touchPoints.size === 2) {
       dragging.value = false
-      activePointerId = null
+      if (activePointerId !== null) {
+        safeReleasePointerCapture(e.currentTarget as HTMLElement, activePointerId)
+        activePointerId = null
+      }
       const pts = Array.from(touchPoints.values())
       pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+      return
+    }
+    if (touchPoints.size > 2) {
+      pinchPrevDist = 0
       return
     }
   }
@@ -148,6 +155,11 @@ function onPointerMove(e: PointerEvent) {
 function endPointer(e: PointerEvent) {
   if (e.pointerType === 'touch') {
     touchPoints.delete(e.pointerId)
+    if (touchPoints.size === 2) {
+      const pts = Array.from(touchPoints.values())
+      pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+      return
+    }
     if (touchPoints.size < 2) {
       pinchPrevDist = 0
     }

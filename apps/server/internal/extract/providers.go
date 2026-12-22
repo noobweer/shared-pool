@@ -46,6 +46,13 @@ func parseXStatus(rawURL string) (handle, statusID string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	host = strings.TrimPrefix(host, "mobile.")
+	switch host {
+	case "x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com":
+	default:
+		return "", "", false
+	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) < 3 || parts[1] != "status" {
 		return "", "", false
@@ -297,7 +304,7 @@ func parseHTMLMetadata(doc *html.Node) htmlMeta {
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if !walk(c) && n.Data == "head" {
+			if !walk(c) {
 				return false
 			}
 		}

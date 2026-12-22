@@ -67,6 +67,7 @@ services:
         condition: service_healthy
     environment:
       API_UPSTREAM: ${API_UPSTREAM:-server:8080}
+      CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-'self'}
     networks:
       - internal
       - traefik-net
@@ -77,7 +78,7 @@ services:
       - "traefik.http.routers.shared-pool.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
       - "traefik.http.routers.shared-pool.tls=true"
       - "traefik.http.routers.shared-pool.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-letsencrypt}"
-      - "traefik.http.services.shared-pool.loadbalancer.server.port=80"
+      - "traefik.http.services.shared-pool.loadbalancer.server.port=8080"
 
 volumes:
   pg_data:

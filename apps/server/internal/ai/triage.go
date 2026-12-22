@@ -65,13 +65,13 @@ Return a JSON array of objects: {"item_id": "...", "target_space_id": "...", "re
 Destination Spaces:
 `)
 	for _, sp := range targets {
-		sb.WriteString(fmt.Sprintf("- id=%s | name=%q\n", sp.ID.String(), sp.Name))
+		sb.WriteString(fmt.Sprintf("- id=%s | name=%q\n", sp.ID.String(), truncateRunes(sp.Name, 80)))
 	}
 	sb.WriteString("\nInbox Items:\n")
 	for _, it := range inboxItems {
 		tagsJSON, _ := json.Marshal(cleanTagList(it.Tags))
 		sb.WriteString(fmt.Sprintf("- id=%s | kind=%s | domain=%q | title=%q | tags=%s | note=%q\n",
-			it.ID.String(), it.Kind, it.Domain, it.Title, string(tagsJSON), it.UserNote))
+			it.ID.String(), it.Kind, it.Domain, truncateRunes(it.Title, 160), string(tagsJSON), truncateRunes(it.UserNote, 400)))
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -100,13 +100,18 @@ Destination Spaces:
 		itemByID[it.ID.String()] = it
 	}
 
+	seenItems := make(map[string]bool, len(raw))
 	out := make([]TriageSuggestion, 0, len(raw))
 	for _, r := range raw {
+		if seenItems[r.ItemID] {
+			continue
+		}
 		it, ok1 := itemByID[r.ItemID]
 		sp, ok2 := spaceByID[r.TargetSpaceID]
 		if !ok1 || !ok2 {
 			continue
 		}
+		seenItems[r.ItemID] = true
 		out = append(out, TriageSuggestion{
 			ItemID:          it.ID,
 			ItemTitle:       it.Title,
@@ -119,11 +124,17 @@ Destination Spaces:
 }
 
 func triageHeuristic(inboxItems []db.Item, targets []db.ListWritableSpacesForUserRow) []TriageSuggestion {
+	targetWords := make([]map[string]bool, len(targets))
+	for i, sp := range targets {
+		targetWords[i] = tokenizeWords(sp.Name)
+	}
 	findSpace := func(keywords ...string) db.ListWritableSpacesForUserRow {
 		for _, kw := range keywords {
-			for _, sp := range targets {
-				if strings.Contains(strings.ToLower(sp.Name), kw) {
-					return sp
+			for i, sp := range targets {
+				for w := range targetWords[i] {
+					if w == kw || strings.HasPrefix(w, kw) {
+						return sp
+					}
 				}
 			}
 		}

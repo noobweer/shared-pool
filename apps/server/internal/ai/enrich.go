@@ -179,7 +179,7 @@ Return a strict JSON array of objects, one for each input item, with keys:
 	for idx, it := range items {
 		tagsJSON, _ := json.Marshal(cleanTagList(it.Tags))
 		sb.WriteString(fmt.Sprintf("%d. id=%s | kind=%s | domain=%q | title=%q | existing_tags=%s | user_note=%q\n",
-			idx+1, it.ID.String(), it.Kind, it.Domain, it.Title, string(tagsJSON), it.UserNote))
+			idx+1, it.ID.String(), it.Kind, it.Domain, truncateRunes(it.Title, 200), string(tagsJSON), truncateRunes(it.UserNote, 500)))
 	}
 	parts = append(parts, genai.NewPartFromText(sb.String()))
 

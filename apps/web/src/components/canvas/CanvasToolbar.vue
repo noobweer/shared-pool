@@ -76,7 +76,7 @@ const emit = defineEmits<{
           type="search"
           placeholder="Find on canvas…"
           class="sp-field h-8 w-full rounded-full pr-7 pl-8 text-[12.5px] placeholder:text-[var(--fg-muted)]"
-          @keydown.enter="emit('searchEnter')"
+          @keydown.enter="(e: KeyboardEvent) => !e.isComposing && emit('searchEnter')"
         />
         <button
           v-if="search"

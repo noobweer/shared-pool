@@ -103,7 +103,7 @@ function openExternal() {
         <SolarCopyLinear v-else aria-hidden="true" class="size-4" />
       </IconButton>
       <IconButton
-        v-if="item.url"
+        v-if="safeHttpUrl(item.url)"
         label="Open link"
         size="sm"
         class="sp-active-pill rounded-lg"

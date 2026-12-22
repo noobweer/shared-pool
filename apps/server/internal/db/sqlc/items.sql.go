@@ -440,10 +440,10 @@ WHERE (s.owner_id = $1 OR sm.user_id = $1)
       $5::text IS NULL
       OR $5::text = ''
       OR i.search_vector @@ websearch_to_tsquery('simple', $5)
-      OR i.title ILIKE '%' || $5 || '%'
-      OR i.user_note ILIKE '%' || $5 || '%'
-      OR i.domain ILIKE '%' || $5 || '%'
-      OR immutable_tags_text(i.tags) ILIKE '%' || $5 || '%'
+      OR i.title ILIKE '%' || REPLACE(REPLACE(REPLACE($5, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+      OR i.user_note ILIKE '%' || REPLACE(REPLACE(REPLACE($5, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+      OR i.domain ILIKE '%' || REPLACE(REPLACE(REPLACE($5, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+      OR immutable_tags_text(i.tags) ILIKE '%' || REPLACE(REPLACE(REPLACE($5, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
   )
 ORDER BY
   CASE
@@ -833,16 +833,14 @@ WITH orig AS (
     FROM items i
     JOIN spaces s ON s.id = i.space_id
     LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+    JOIN spaces ts ON ts.id = $1
+    LEFT JOIN space_members tsm ON tsm.space_id = ts.id AND tsm.user_id = $2
     WHERE i.id = $3
+      AND i.space_id <> $1
       AND (s.owner_id = $2 OR sm.role = 'editor')
-      AND EXISTS (
-          SELECT 1
-          FROM spaces ts
-          LEFT JOIN space_members tsm ON tsm.space_id = ts.id AND tsm.user_id = $2
-          WHERE ts.id = $1
-            AND (ts.owner_id = $2 OR tsm.role = 'editor')
-      )
+      AND (ts.owner_id = $2 OR tsm.role = 'editor')
     FOR UPDATE OF i
+    FOR KEY SHARE OF ts
 )
 UPDATE items i
 SET

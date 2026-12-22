@@ -206,13 +206,13 @@ Every input item_id MUST appear exactly once.
 Existing Sections:
 `)
 	for _, sec := range existingSections {
-		sb.WriteString(fmt.Sprintf("- %q\n", sec.Title))
+		sb.WriteString(fmt.Sprintf("- %q\n", truncateRunes(sec.Title, 80)))
 	}
 	sb.WriteString("\nItems:\n")
 	for _, it := range items {
 		tagsJSON, _ := json.Marshal(cleanTagList(it.Tags))
 		sb.WriteString(fmt.Sprintf("- id=%s | kind=%s | title=%q | tags=%s | note=%q\n",
-			it.ID.String(), it.Kind, it.Title, string(tagsJSON), it.UserNote))
+			it.ID.String(), it.Kind, truncateRunes(it.Title, 160), string(tagsJSON), truncateRunes(it.UserNote, 400)))
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

@@ -1,5 +1,11 @@
 // Manifest V3 Service Worker — reads config from chrome.storage.local on every event.
-import { fetchWithTimeout, getConfig, isAllowedServerUrl, isHttpUrl } from './shared.js'
+import {
+  fetchWithTimeout,
+  getConfig,
+  isAllowedServerUrl,
+  isHttpUrl,
+  originPattern,
+} from './shared.js'
 
 const MENU_SAVE_PAGE = 'sp-save-page'
 const MENU_SAVE_LINK = 'sp-save-link'
@@ -99,6 +105,17 @@ async function saveURL(targetUrl, spaceId, note = '', tags = []) {
       'Use https:// for remote servers (http:// is only allowed for localhost).',
     )
     return { ok: false, error: 'Insecure server URL' }
+  }
+  if (chrome.permissions?.contains) {
+    const hasPerm = await chrome.permissions.contains({ origins: [originPattern(cfg.serverUrl)] })
+    if (!hasPerm) {
+      await flashBadge('!', '#dc2626')
+      await notify(
+        'Host permission revoked',
+        'Open the extension popup and click Connect to restore server access.',
+      )
+      return { ok: false, error: 'Host permission revoked' }
+    }
   }
 
   const body = { url: targetUrl }
