@@ -150,6 +150,7 @@ func safeImageReferer(imgURL *url.URL, rawReferer string) string {
 	if !strings.EqualFold(ref.Hostname(), imgURL.Hostname()) {
 		return ""
 	}
+	ref.User = nil
 	ref.RawQuery = ""
 	ref.Fragment = ""
 	return ref.String()

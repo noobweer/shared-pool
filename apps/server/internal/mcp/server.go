@@ -31,7 +31,7 @@ func NewHTTPHandler(deps Deps) http.Handler {
 		DisableLocalhostProtection: true,
 	})
 
-	limiter := auth.NewIPRateLimiter(120, 40)
+	limiter := auth.NewIPRateLimiter(60, 20)
 
 	// Strictly require Bearer API token authentication on /mcp (no cookie auth).
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

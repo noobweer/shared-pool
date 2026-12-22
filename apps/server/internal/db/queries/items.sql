@@ -232,10 +232,14 @@ SET
     tags = ARRAY(
         SELECT t
         FROM (
-            SELECT DISTINCT t FROM unnest(tags || sqlc.arg('tags')::text[]) AS t WHERE t <> ''
+            SELECT t, MIN(ord) AS first_ord
+            FROM unnest(tags || sqlc.arg('tags')::text[]) WITH ORDINALITY AS u(t, ord)
+            WHERE t <> ''
+            GROUP BY t
+            ORDER BY first_ord
+            LIMIT 20
         ) sub
         ORDER BY t
-        LIMIT 20
     ),
     enrichment_status = sqlc.arg('enrichment_status')::text,
     updated_at = NOW()

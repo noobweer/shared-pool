@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -46,7 +47,8 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, nil, fmt.Errorf("item %q not found", in.Ref)
 			}
-			return nil, nil, err
+			slog.Error("mcp get_item failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		content := []mcp.Content{&mcp.TextContent{Text: formatItemSummary(rec.Item, rec.SpaceName)}}
@@ -78,7 +80,8 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 						"note":    fmt.Sprintf("space %q not found", spName),
 					}), nil, nil
 				}
-				return nil, nil, err
+				slog.Error("mcp search_items resolve space failed", "err", err)
+				return nil, nil, errors.New("internal error")
 			}
 			spacePtr = &sp.ID
 		}
@@ -93,7 +96,8 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			Offset:  0,
 		})
 		if err != nil {
-			return nil, nil, err
+			slog.Error("mcp search_items failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		results := make([]map[string]any, 0, len(rows))
@@ -124,7 +128,11 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 		}
 		sp, err := deps.PoolSvc.ResolveWritableSpaceByRef(ctx, u.ID, in.Space)
 		if err != nil {
-			return nil, nil, err
+			if errors.Is(err, pool.ErrNotFound) || errors.Is(err, pool.ErrForbidden) {
+				return nil, nil, err
+			}
+			slog.Error("mcp save_item resolve space failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		res, err := deps.PoolSvc.IngestURL(ctx, pool.IngestURLInput{
@@ -137,7 +145,11 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			Tags:         in.Tags,
 		})
 		if err != nil {
-			return nil, nil, err
+			if errors.Is(err, pool.ErrInvalidInput) {
+				return nil, nil, errors.New("invalid or blocked URL")
+			}
+			slog.Error("mcp save_item ingest failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 		if res.Duplicate {
 			return jsonTextResult(map[string]any{

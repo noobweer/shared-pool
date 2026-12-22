@@ -1721,10 +1721,10 @@ export interface operations {
         'multipart/form-data': {
           /** Format: binary */
           file: string
-          space_id: string
-          tags: string
-          title: string
-          user_note: string
+          space_id?: string
+          tags?: string
+          title?: string
+          user_note?: string
         }
       }
     }

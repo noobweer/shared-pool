@@ -148,10 +148,18 @@ func (s *Service) CreateSpace(ctx context.Context, in CreateSpaceInput) (db.Spac
 }
 
 func (s *Service) UpdateSpace(ctx context.Context, in UpdateSpaceInput) (db.UpdateSpaceRow, error) {
+	namePtr := in.Name
+	if namePtr != nil {
+		trimmed := strings.TrimSpace(*namePtr)
+		if trimmed == "" {
+			return db.UpdateSpaceRow{}, fmt.Errorf("%w: space name cannot be empty", ErrInvalidInput)
+		}
+		namePtr = &trimmed
+	}
 	row, err := s.Queries.UpdateSpace(ctx, db.UpdateSpaceParams{
 		ID:         in.SpaceID,
 		OwnerID:    in.UserID,
-		Name:       in.Name,
+		Name:       namePtr,
 		Icon:       in.Icon,
 		Visibility: in.Visibility,
 		SortOrder:  in.SortOrder,

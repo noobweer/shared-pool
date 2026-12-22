@@ -241,11 +241,18 @@ Existing Sections:
 	}
 
 	groups := map[string][]db.Item{}
+	canonicalTitle := map[string]string{}
 	placed := map[string]bool{}
 	for _, g := range raw {
-		title := truncateRunes(g.SectionTitle, 80)
+		title := strings.TrimSpace(truncateRunes(g.SectionTitle, 80))
 		if title == "" {
 			title = "General"
+		}
+		key := strings.ToLower(title)
+		if existing, ok := canonicalTitle[key]; ok {
+			title = existing
+		} else {
+			canonicalTitle[key] = title
 		}
 		for _, id := range g.ItemIDs {
 			if it, ok := byID[id]; ok && !placed[id] {
@@ -256,7 +263,11 @@ Existing Sections:
 	}
 	for _, it := range items {
 		if !placed[it.ID.String()] {
-			groups["Unsorted"] = append(groups["Unsorted"], it)
+			unsortedTitle := "Unsorted"
+			if existing, ok := canonicalTitle["unsorted"]; ok {
+				unsortedTitle = existing
+			}
+			groups[unsortedTitle] = append(groups[unsortedTitle], it)
 		}
 	}
 	return groups, nil

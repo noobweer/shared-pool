@@ -43,7 +43,9 @@ func parseJPEGOrientation(raw []byte) int {
 		if string(seg[:6]) != "Exif\x00\x00" {
 			continue
 		}
-		return parseTIFFOrientation(seg[6:])
+		if o := parseTIFFOrientation(seg[6:]); o != 1 {
+			return o
+		}
 	}
 	return 1
 }

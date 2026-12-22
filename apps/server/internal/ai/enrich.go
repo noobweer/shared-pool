@@ -126,13 +126,18 @@ func (s *Service) processBatch(ctx context.Context) {
 		}
 	}
 	if len(missing) > 0 && len(results) > 0 {
-		retryParts := s.buildEnrichParts(missing, existingTags)
-		if retryResp, rErr := client.Models.GenerateContent(callCtx, s.model, []*genai.Content{
+		retryParts := s.buildEnrichPartsWithOptions(missing, existingTags, false)
+		retryCtx, retryCancel := context.WithTimeout(ctx, 30*time.Second)
+		retryResp, rErr := client.Models.GenerateContent(retryCtx, s.model, []*genai.Content{
 			{Role: genai.RoleUser, Parts: retryParts[:1]},
 		}, &genai.GenerateContentConfig{
 			ResponseMIMEType: "application/json",
 			Temperature:      ptrFloat32(0.2),
-		}); rErr == nil {
+		})
+		retryCancel()
+		if rErr != nil {
+			slog.Warn("gemini omitted-items retry failed", "missing", len(missing), "err", rErr)
+		} else {
 			var retryRes []enrichResultItem
 			if json.Unmarshal([]byte(stripJSONFences(retryResp.Text())), &retryRes) == nil {
 				results = append(results, retryRes...)
@@ -145,6 +150,10 @@ func (s *Service) processBatch(ctx context.Context) {
 }
 
 func (s *Service) buildEnrichParts(items []db.Item, existingTags []string) []*genai.Part {
+	return s.buildEnrichPartsWithOptions(items, existingTags, true)
+}
+
+func (s *Service) buildEnrichPartsWithOptions(items []db.Item, existingTags []string, includeImages bool) []*genai.Part {
 	parts := make([]*genai.Part, 0, len(items)*2+1)
 	var sb strings.Builder
 	sb.WriteString(`You are tagging and summarizing saved design/dev references for a personal library called Shared Pool.
@@ -174,6 +183,9 @@ Return a strict JSON array of objects, one for each input item, with keys:
 	}
 	parts = append(parts, genai.NewPartFromText(sb.String()))
 
+	if !includeImages {
+		return parts
+	}
 	const maxInlineImageBytes = 4 << 20
 	for _, it := range items {
 		if it.ThumbPath == "" || s.media == nil {
@@ -256,6 +268,9 @@ func (s *Service) persistEnrichmentResults(ctx context.Context, byID map[string]
 	defer writeCancel()
 
 	for _, r := range results {
+		if handled[r.ID] {
+			continue
+		}
 		orig, ok := byID[r.ID]
 		if !ok {
 			continue

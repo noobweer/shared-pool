@@ -792,10 +792,14 @@ SET
     tags = ARRAY(
         SELECT t
         FROM (
-            SELECT DISTINCT t FROM unnest(tags || $4::text[]) AS t WHERE t <> ''
+            SELECT t, MIN(ord) AS first_ord
+            FROM unnest(tags || $4::text[]) WITH ORDINALITY AS u(t, ord)
+            WHERE t <> ''
+            GROUP BY t
+            ORDER BY first_ord
+            LIMIT 20
         ) sub
         ORDER BY t
-        LIMIT 20
     ),
     enrichment_status = $5::text,
     updated_at = NOW()

@@ -2526,24 +2526,24 @@
                     "type": "string"
                   },
                   "space_id": {
+                    "maxLength": 64,
                     "type": "string"
                   },
                   "tags": {
+                    "maxLength": 1000,
                     "type": "string"
                   },
                   "title": {
+                    "maxLength": 300,
                     "type": "string"
                   },
                   "user_note": {
+                    "maxLength": 4000,
                     "type": "string"
                   }
                 },
                 "required": [
-                  "file",
-                  "space_id",
-                  "title",
-                  "user_note",
-                  "tags"
+                  "file"
                 ],
                 "type": "object"
               }

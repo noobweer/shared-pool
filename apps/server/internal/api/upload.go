@@ -16,10 +16,10 @@ const MaxUploadBodyBytes = 26 << 20
 
 type uploadItemForm struct {
 	File     huma.FormFile `form:"file" contentType:"image/*" required:"true"`
-	SpaceID  string        `form:"space_id"`
-	Title    string        `form:"title"`
-	UserNote string        `form:"user_note"`
-	Tags     string        `form:"tags"`
+	SpaceID  string        `form:"space_id" required:"false" maxLength:"64"`
+	Title    string        `form:"title" required:"false" maxLength:"300"`
+	UserNote string        `form:"user_note" required:"false" maxLength:"4000"`
+	Tags     string        `form:"tags" required:"false" maxLength:"1000"`
 }
 
 type UploadItemInput struct {
@@ -43,6 +43,13 @@ func (s *Server) registerUpload(api huma.API, itemsLimiter *auth.IPRateLimiter) 
 		MaxBodyBytes:  MaxUploadBodyBytes,
 		Tags:          []string{"Items"},
 	}, func(ctx context.Context, input *UploadItemInput) (*UploadItemOutput, error) {
+		if input.RawBody.Form != nil {
+			defer func() { _ = input.RawBody.Form.RemoveAll() }()
+		}
+		data := input.RawBody.Data()
+		if data != nil && data.File.File != nil {
+			defer data.File.Close()
+		}
 		u, err := auth.RequireUser(ctx)
 		if err != nil {
 			return nil, huma.Error401Unauthorized("authentication required")
@@ -50,14 +57,9 @@ func (s *Server) registerUpload(api huma.API, itemsLimiter *auth.IPRateLimiter) 
 		if itemsLimiter != nil && !itemsLimiter.AllowKey("item:"+u.ID.String()) {
 			return nil, huma.Error429TooManyRequests("too many item requests, try again shortly")
 		}
-		if input.RawBody.Form != nil {
-			defer func() { _ = input.RawBody.Form.RemoveAll() }()
-		}
-		data := input.RawBody.Data()
 		if data == nil || !data.File.IsSet || data.File.File == nil {
 			return nil, huma.Error400BadRequest("missing file field")
 		}
-		defer data.File.Close()
 
 		var spacePtr *uuid.UUID
 		if sidStr := strings.TrimSpace(data.SpaceID); sidStr != "" {

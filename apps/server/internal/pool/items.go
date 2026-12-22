@@ -318,7 +318,7 @@ func (s *Service) IngestImage(ctx context.Context, in IngestImageInput) (*Ingest
 	}
 
 	sid := shortid.New(6)
-	stored, err := s.Media.SaveImage(sid, in.Body)
+	stored, err := s.Media.SaveImage(shortid.New(16), in.Body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid image: %v", ErrInvalidInput, err)
 	}
@@ -384,10 +384,18 @@ func (s *Service) UpdateItem(ctx context.Context, in UpdateItemInput) (*ItemReco
 		return nil, err
 	}
 
+	titlePtr := in.Title
+	if titlePtr != nil {
+		trimmed := strings.TrimSpace(*titlePtr)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: title cannot be empty", ErrInvalidInput)
+		}
+		titlePtr = &trimmed
+	}
 	params := db.UpdateItemParams{
 		ID:              existing.Item.ID,
 		ExpectedSpaceID: existing.Item.SpaceID,
-		Title:           in.Title,
+		Title:           titlePtr,
 		UserNote:        in.UserNote,
 		CanvasPlaced:    in.CanvasPlaced,
 		CanvasX:         in.CanvasX,

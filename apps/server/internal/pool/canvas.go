@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -150,10 +151,18 @@ func createSectionWithRetry(ctx context.Context, q *db.Queries, params db.Create
 }
 
 func (s *Service) UpdateSection(ctx context.Context, in UpdateSectionInput) (db.Section, error) {
+	titlePtr := in.Title
+	if titlePtr != nil {
+		trimmed := strings.TrimSpace(*titlePtr)
+		if trimmed == "" {
+			return db.Section{}, fmt.Errorf("%w: section title cannot be empty", ErrInvalidInput)
+		}
+		titlePtr = &trimmed
+	}
 	row, err := s.Queries.UpdateSectionForUser(ctx, db.UpdateSectionForUserParams{
 		ID:     in.SectionID,
 		UserID: in.UserID,
-		Title:  in.Title,
+		Title:  titlePtr,
 		X:      in.X,
 		Y:      in.Y,
 		Width:  in.Width,
@@ -190,6 +199,10 @@ func (s *Service) DeleteSection(ctx context.Context, userID, sectionID uuid.UUID
 	return nil
 }
 
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items []CanvasItemMove, sections []CanvasSectionMove) (*BatchCanvasResult, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -203,6 +216,9 @@ func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items
 	touchedItemSpaces := make(map[uuid.UUID]struct{})
 
 	for _, m := range items {
+		if !isFinite(m.CanvasX) || !isFinite(m.CanvasY) || !isFinite(m.CanvasW) {
+			return nil, fmt.Errorf("%w: canvas coordinates must be finite numbers", ErrInvalidInput)
+		}
 		secNull := uuid.NullUUID{}
 		hasSection := m.SectionID != nil && *m.SectionID != uuid.Nil
 		if hasSection {
@@ -241,6 +257,9 @@ func (s *Service) BatchUpdateCanvas(ctx context.Context, userID uuid.UUID, items
 	}
 
 	for _, sm := range sections {
+		if !isFinite(sm.X) || !isFinite(sm.Y) || !isFinite(sm.Width) || !isFinite(sm.Height) {
+			return nil, fmt.Errorf("%w: section coordinates must be finite numbers", ErrInvalidInput)
+		}
 		x, y, w, h := sm.X, sm.Y, sm.Width, sm.Height
 		updated, err := q.UpdateSectionForUser(ctx, db.UpdateSectionForUserParams{
 			ID:     sm.ID,

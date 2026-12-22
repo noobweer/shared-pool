@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shared-pool/server/internal/auth"
@@ -34,12 +35,14 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, nil, fmt.Errorf("section %q not found", in.Ref)
 			}
-			return nil, nil, err
+			slog.Error("mcp get_section failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		rows, err := deps.PoolSvc.ListItemsBySection(ctx, u.ID, sec.ID)
 		if err != nil {
-			return nil, nil, err
+			slog.Error("mcp get_section list items failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 
 		itemsOut := make([]map[string]any, 0, len(rows))
@@ -95,7 +98,8 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 		}
 		rows, err := deps.PoolSvc.ListSpaces(ctx, u.ID)
 		if err != nil {
-			return nil, nil, err
+			slog.Error("mcp list_spaces failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 		spaces := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
@@ -123,11 +127,13 @@ func registerSpaceTools(s *mcp.Server, deps Deps) {
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, nil, fmt.Errorf("space %q not found", in.Space)
 			}
-			return nil, nil, err
+			slog.Error("mcp list_sections resolve space failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 		rows, err := deps.PoolSvc.ListSections(ctx, u.ID, sp.ID)
 		if err != nil {
-			return nil, nil, err
+			slog.Error("mcp list_sections failed", "err", err)
+			return nil, nil, errors.New("internal error")
 		}
 		sections := make([]map[string]any, 0, len(rows))
 		for _, r := range rows {

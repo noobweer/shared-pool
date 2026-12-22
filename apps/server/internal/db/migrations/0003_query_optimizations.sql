@@ -3,6 +3,15 @@
 CREATE INDEX IF NOT EXISTS idx_space_members_user_id ON space_members(user_id);
 
 DROP INDEX IF EXISTS idx_users_lower_email;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM users GROUP BY LOWER(email) HAVING COUNT(*) > 1) THEN
+        RAISE EXCEPTION 'Cannot create idx_users_lower_email_uniq: duplicate case-insensitive emails exist in users table';
+    END IF;
+    IF EXISTS (SELECT 1 FROM spaces WHERE is_inbox = TRUE GROUP BY owner_id HAVING COUNT(*) > 1) THEN
+        RAISE EXCEPTION 'Cannot create idx_spaces_owner_inbox: multiple inbox spaces exist for the same owner_id';
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_lower_email_uniq ON users(LOWER(email));
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_spaces_owner_inbox ON spaces(owner_id) WHERE is_inbox = TRUE;
