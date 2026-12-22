@@ -207,7 +207,8 @@ async function applyAll() {
         >
           <button
             type="button"
-            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)]"
+            :disabled="applying"
+            class="pressable h-9 cursor-pointer rounded-xl bg-[var(--bg-subtle)] px-4 text-[13px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
             @click="emit('update:open', false)"
           >
             Cancel

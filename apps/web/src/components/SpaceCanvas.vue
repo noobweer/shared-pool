@@ -207,14 +207,17 @@ async function commitRenameSection(sec: Section) {
 async function deleteSection(sec: Section) {
   const snapshot = { ...sec }
   const attachedItems = placedItems.value
-    .filter((it) => it.section_id === sec.id)
-    .map((it) => ({
-      id: it.id,
-      canvas_placed: true,
-      canvas_x: it.canvas_x,
-      canvas_y: it.canvas_y,
-      canvas_w: it.canvas_w || DEFAULT_CARD_W,
-    }))
+    .filter((it) => drag.getItemRect(it).sectionId === sec.id)
+    .map((it) => {
+      const r = drag.getItemRect(it)
+      return {
+        id: it.id,
+        canvas_placed: true,
+        canvas_x: r.x,
+        canvas_y: r.y,
+        canvas_w: r.w || DEFAULT_CARD_W,
+      }
+    })
 
   try {
     const { error } = await api.DELETE('/api/v1/sections/{id}', {
@@ -255,15 +258,20 @@ async function deleteSection(sec: Section) {
             return
           }
           if (attachedItems.length > 0) {
-            const { error: batchErr } = await api.POST('/api/v1/canvas/batch', {
-              body: {
-                items: attachedItems.map((it) => ({
-                  ...it,
-                  section_id: restored.section.id,
-                })),
-              },
-            })
-            if (batchErr) {
+            let reattachErr = false
+            for (let i = 0; i < attachedItems.length; i += 200) {
+              const chunk = attachedItems.slice(i, i + 200)
+              const { error: batchErr } = await api.POST('/api/v1/canvas/batch', {
+                body: {
+                  items: chunk.map((it) => ({
+                    ...it,
+                    section_id: restored.section.id,
+                  })),
+                },
+              })
+              if (batchErr) reattachErr = true
+            }
+            if (reattachErr) {
               toast.error('Section restored, but items could not be re-attached')
             }
           }
@@ -354,6 +362,7 @@ async function placeAllUnplaced() {
     @pointermove="cam.onViewportPointerMove"
     @pointerup="cam.onViewportPointerEnd"
     @pointercancel="cam.onViewportPointerEnd"
+    @lostpointercapture="cam.onViewportPointerEnd"
   >
     <!-- Transformed Infinite World Layer -->
     <div

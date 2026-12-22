@@ -20,7 +20,14 @@ export function isPlainHttpUrl(url) {
 export function isLocalHostUrl(url) {
   try {
     const u = new URL(url.trim())
-    return u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]'
+    const h = u.hostname.toLowerCase().replace(/\.+$/, '')
+    return (
+      h === 'localhost' ||
+      h === '[::1]' ||
+      h === '[::ffff:127.0.0.1]' ||
+      h === '[::ffff:7f00:1]' ||
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
+    )
   } catch {
     return false
   }

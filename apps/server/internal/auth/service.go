@@ -366,16 +366,28 @@ func seedDefaultSpaces(ctx context.Context, q *db.Queries, userID uuid.UUID) err
 		{"References", "bookmark", false, 3},
 	}
 	for _, d := range defaults {
-		if _, err := q.CreateSpace(ctx, db.CreateSpaceParams{
-			ShortID:    shortid.New(6),
-			OwnerID:    userID,
-			Name:       d.name,
-			Icon:       d.icon,
-			IsInbox:    d.isInbox,
-			Visibility: "private",
-			SortOrder:  d.order,
-		}); err != nil {
-			return err
+		var lastErr error
+		for range 5 {
+			_, err := q.CreateSpace(ctx, db.CreateSpaceParams{
+				ShortID:    shortid.New(6),
+				OwnerID:    userID,
+				Name:       d.name,
+				Icon:       d.icon,
+				IsInbox:    d.isInbox,
+				Visibility: "private",
+				SortOrder:  d.order,
+			})
+			if err == nil {
+				lastErr = nil
+				break
+			}
+			if !IsUniqueViolation(err) {
+				return err
+			}
+			lastErr = err
+		}
+		if lastErr != nil {
+			return fmt.Errorf("seed default space %q: %w", d.name, lastErr)
 		}
 	}
 	return nil

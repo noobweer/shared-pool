@@ -163,12 +163,42 @@ func (s *Service) GetItemByRef(ctx context.Context, userID uuid.UUID, rawRef str
 // IngestURL checks for canonical duplicates (unless Force) before hitting the network,
 // extracts metadata, downloads/transcodes the preview image, persists the item, wakes AI enrichment, and emits SSE.
 func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResult, error) {
-	if _, preCanon, _, cErr := extract.CanonicalizeURL(in.RawURL); cErr != nil {
+	if s.Extractor == nil {
+		return nil, fmt.Errorf("%w: url extractor unavailable", ErrUnavailable)
+	}
+	var preCanon string
+	if _, pc, _, cErr := extract.CanonicalizeURL(in.RawURL); cErr != nil {
 		return nil, fmt.Errorf("%w: invalid url: %v", ErrInvalidInput, cErr)
-	} else if !in.Force {
+	} else {
+		preCanon = pc
+		if !in.Force {
+			existing, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
+				UserID:       in.UserID,
+				CanonicalUrl: &preCanon,
+			})
+			if err == nil {
+				return &IngestResult{
+					Item:         existing.Item,
+					SpaceName:    existing.SpaceName,
+					SpaceShortID: existing.SpaceShortID,
+					Duplicate:    true,
+				}, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("check duplicate: %w", err)
+			}
+		}
+	}
+
+	extracted, err := s.Extractor.Extract(ctx, in.RawURL)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid url: %v", ErrInvalidInput, err)
+	}
+	if !in.Force && extracted.CanonicalURL != "" && extracted.CanonicalURL != preCanon {
+		postCanon := extracted.CanonicalURL
 		existing, err := s.Queries.FindDuplicateByCanonicalURL(ctx, db.FindDuplicateByCanonicalURLParams{
 			UserID:       in.UserID,
-			CanonicalUrl: &preCanon,
+			CanonicalUrl: &postCanon,
 		})
 		if err == nil {
 			return &IngestResult{
@@ -181,11 +211,6 @@ func (s *Service) IngestURL(ctx context.Context, in IngestURLInput) (*IngestResu
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("check duplicate: %w", err)
 		}
-	}
-
-	extracted, err := s.Extractor.Extract(ctx, in.RawURL)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid url: %v", ErrInvalidInput, err)
 	}
 
 	sid := shortid.New(6)

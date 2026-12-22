@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -30,7 +31,10 @@ type ApplyAutoOrganizeResult struct {
 }
 
 func (s *Service) AIStatus(ctx context.Context, userID uuid.UUID) AIStatusResult {
-	pending, _ := s.Queries.CountPendingEnrichmentForUser(ctx, userID)
+	pending, err := s.Queries.CountPendingEnrichmentForUser(ctx, userID)
+	if err != nil {
+		slog.Warn("count pending enrichment failed", "user_id", userID, "err", err)
+	}
 	res := AIStatusResult{PendingCount: pending}
 	if s.AI != nil {
 		res.Configured = s.AI.Configured()
@@ -125,19 +129,19 @@ func (s *Service) PreviewAutoOrganize(ctx context.Context, userID, spaceID uuid.
 }
 
 func (s *Service) ApplyAutoOrganize(ctx context.Context, userID, spaceID uuid.UUID, plan ai.AutoOrganizePlan) (*ApplyAutoOrganizeResult, error) {
-	if _, err := s.Queries.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: spaceID, UserID: userID}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, err
-	}
-
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	q := s.Queries.WithTx(tx)
+
+	if _, err := q.GetSpaceWritable(ctx, db.GetSpaceWritableParams{ID: spaceID, UserID: userID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
 
 	res := &ApplyAutoOrganizeResult{CreatedSectionIDs: []uuid.UUID{}}
 	sectionByTitle := map[string]uuid.UUID{}

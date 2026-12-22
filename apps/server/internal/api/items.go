@@ -14,12 +14,12 @@ import (
 )
 
 type ListItemsInput struct {
-	SpaceID string `query:"space_id"`
-	Kind    string `query:"kind"`
-	Tag     string `query:"tag"`
-	Query   string `query:"q"`
+	SpaceID string `query:"space_id" maxLength:"64"`
+	Kind    string `query:"kind" maxLength:"32"`
+	Tag     string `query:"tag" maxLength:"64"`
+	Query   string `query:"q" maxLength:"200"`
 	Limit   int32  `query:"limit" default:"60" minimum:"1" maximum:"200"`
-	Offset  int32  `query:"offset" default:"0" minimum:"0"`
+	Offset  int32  `query:"offset" default:"0" minimum:"0" maximum:"100000"`
 }
 
 type ListItemsOutput struct {

@@ -29,6 +29,12 @@ func TestParseYouTubeVideoIDAndXStatus(t *testing.T) {
 	if _, _, ok := parseXStatus("https://x.com/alice/status/notanumber"); ok {
 		t.Fatal("expected non-numeric status ID to fail")
 	}
+	if _, _, ok := parseXStatus("https://evil.example/alice/status/1234567890"); ok {
+		t.Fatal("expected spoofed non-X host to fail parseXStatus")
+	}
+	if _, canon, _, err := CanonicalizeURL("example.com/page?next=https://other.example/x"); err != nil || !strings.Contains(canon, "example.com/page") {
+		t.Fatalf("expected schemeless URL with :// in query to canonicalize cleanly, got canon=%q err=%v", canon, err)
+	}
 }
 
 func TestIsPinterestDomainAndSafeImageReferer(t *testing.T) {

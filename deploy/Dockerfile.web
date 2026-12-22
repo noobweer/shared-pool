@@ -15,11 +15,20 @@ COPY apps/web apps/web
 COPY packages/api-client packages/api-client
 RUN bun --cwd apps/web build
 
-# Stage 2: Lightweight Caddy static + reverse-proxy runtime (behind global Traefik)
+# Stage 2: Minimal non-root Caddy static + reverse-proxy runtime (behind global Traefik)
 FROM caddy:2-alpine
-COPY deploy/Caddyfile /etc/caddy/Caddyfile
-COPY --from=web-builder /repo/apps/web/dist /srv
+RUN adduser -D -u 10001 app \
+ && mkdir -p /data/caddy /config/caddy /srv \
+ && chown -R app:app /data/caddy /config/caddy /srv
 
-EXPOSE 80
+COPY --chown=app:app deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --chown=app:app --from=web-builder /repo/apps/web/dist /srv
+RUN caddy validate --config /etc/caddy/Caddyfile
+
+USER app
+ENV XDG_DATA_HOME=/data
+ENV XDG_CONFIG_HOME=/config
+
+EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:80/healthz || exit 1
+  CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1

@@ -69,10 +69,10 @@ WHERE (s.owner_id = sqlc.arg('user_id') OR sm.user_id = sqlc.arg('user_id'))
       sqlc.narg('query')::text IS NULL
       OR sqlc.narg('query')::text = ''
       OR i.search_vector @@ websearch_to_tsquery('simple', sqlc.narg('query'))
-      OR i.title ILIKE '%' || sqlc.narg('query') || '%'
-      OR i.user_note ILIKE '%' || sqlc.narg('query') || '%'
-      OR i.domain ILIKE '%' || sqlc.narg('query') || '%'
-      OR immutable_tags_text(i.tags) ILIKE '%' || sqlc.narg('query') || '%'
+      OR i.title ILIKE '%' || REPLACE(REPLACE(REPLACE(sqlc.narg('query'), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+      OR i.user_note ILIKE '%' || REPLACE(REPLACE(REPLACE(sqlc.narg('query'), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+      OR i.domain ILIKE '%' || REPLACE(REPLACE(REPLACE(sqlc.narg('query'), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+      OR immutable_tags_text(i.tags) ILIKE '%' || REPLACE(REPLACE(REPLACE(sqlc.narg('query'), '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
   )
 ORDER BY
   CASE
@@ -164,16 +164,14 @@ WITH orig AS (
     FROM items i
     JOIN spaces s ON s.id = i.space_id
     LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = sqlc.arg('user_id')
+    JOIN spaces ts ON ts.id = sqlc.arg('target_space_id')
+    LEFT JOIN space_members tsm ON tsm.space_id = ts.id AND tsm.user_id = sqlc.arg('user_id')
     WHERE i.id = sqlc.arg('id')
+      AND i.space_id <> sqlc.arg('target_space_id')
       AND (s.owner_id = sqlc.arg('user_id') OR sm.role = 'editor')
-      AND EXISTS (
-          SELECT 1
-          FROM spaces ts
-          LEFT JOIN space_members tsm ON tsm.space_id = ts.id AND tsm.user_id = sqlc.arg('user_id')
-          WHERE ts.id = sqlc.arg('target_space_id')
-            AND (ts.owner_id = sqlc.arg('user_id') OR tsm.role = 'editor')
-      )
+      AND (ts.owner_id = sqlc.arg('user_id') OR tsm.role = 'editor')
     FOR UPDATE OF i
+    FOR KEY SHARE OF ts
 )
 UPDATE items i
 SET

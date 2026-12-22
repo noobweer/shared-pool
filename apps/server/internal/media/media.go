@@ -136,14 +136,15 @@ func (s *Store) SaveImage(shortID string, r io.Reader) (*StoredMedia, error) {
 	}
 
 	fullImg := resizeToMax(img, MaxFullDim)
-	thumbImg := resizeToMax(img, MaxThumbDim)
-	preferWebP := strings.EqualFold(format, "png") || strings.EqualFold(format, "gif") || hasTransparency(img)
+	thumbImg := resizeToMax(fullImg, MaxThumbDim)
+	alpha := hasTransparency(fullImg)
+	preferWebP := strings.EqualFold(format, "png") || strings.EqualFold(format, "gif") || alpha
 
-	fullName, fullPath, err := saveBestFormat(absDir, shortID, "full", fullImg, preferWebP, fullJPEGQual)
+	fullName, fullPath, err := saveBestFormat(absDir, shortID, "full", fullImg, preferWebP, alpha, fullJPEGQual)
 	if err != nil {
 		return nil, fmt.Errorf("encode full image: %w", err)
 	}
-	thumbName, _, err := saveBestFormat(absDir, shortID, "thumb", thumbImg, preferWebP, thumbJPEGQual)
+	thumbName, _, err := saveBestFormat(absDir, shortID, "thumb", thumbImg, preferWebP, alpha, thumbJPEGQual)
 	if err != nil {
 		_ = os.Remove(fullPath)
 		return nil, fmt.Errorf("encode thumb image: %w", err)
@@ -192,8 +193,7 @@ func hasTransparency(img image.Image) bool {
 	return false
 }
 
-func saveBestFormat(absDir, shortID, suffix string, img image.Image, preferWebP bool, jpegQuality int) (string, string, error) {
-	alpha := hasTransparency(img)
+func saveBestFormat(absDir, shortID, suffix string, img image.Image, preferWebP bool, alpha bool, jpegQuality int) (string, string, error) {
 	var data []byte
 	ext := ".jpg"
 

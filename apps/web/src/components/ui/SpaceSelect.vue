@@ -47,7 +47,7 @@ const emit = defineEmits<{
         :side-offset="6"
         class="sp-overlay sp-pop-content z-[var(--z-popover)] min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-xl p-1"
       >
-        <SelectViewport>
+        <SelectViewport class="max-h-72 overflow-y-auto">
           <SelectItem
             v-for="sp in spaces"
             :key="sp.id"

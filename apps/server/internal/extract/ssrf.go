@@ -60,11 +60,16 @@ func CanonicalizeURL(raw string) (normalized string, canonical string, domain st
 		return "", "", "", fmt.Errorf("empty url")
 	}
 	lowerRaw := strings.ToLower(trimmed)
-	if strings.Contains(lowerRaw, "://") {
+	prefixEnd := strings.IndexAny(lowerRaw, "/?#")
+	schemeCheck := lowerRaw
+	if prefixEnd >= 0 {
+		schemeCheck = lowerRaw[:prefixEnd]
+	}
+	if idx := strings.Index(lowerRaw, "://"); idx >= 0 && (prefixEnd < 0 || idx < prefixEnd) {
 		if !strings.HasPrefix(lowerRaw, "http://") && !strings.HasPrefix(lowerRaw, "https://") {
 			return "", "", "", fmt.Errorf("unsupported scheme: %q", raw)
 		}
-	} else if strings.HasPrefix(lowerRaw, "javascript:") || strings.HasPrefix(lowerRaw, "data:") || strings.HasPrefix(lowerRaw, "file:") || strings.HasPrefix(lowerRaw, "vbscript:") {
+	} else if strings.HasPrefix(schemeCheck, "javascript:") || strings.HasPrefix(schemeCheck, "data:") || strings.HasPrefix(schemeCheck, "file:") || strings.HasPrefix(schemeCheck, "vbscript:") {
 		return "", "", "", fmt.Errorf("unsupported scheme: %q", raw)
 	} else {
 		trimmed = "https://" + trimmed

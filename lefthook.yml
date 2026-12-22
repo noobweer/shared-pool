@@ -3,18 +3,23 @@ pre-commit:
   commands:
     web-lint:
       glob: "*.{ts,tsx,vue,js,mjs}"
+      files: git diff --cached --name-only
       run: bun run lint
     web-fmt:
       glob: "*.{ts,tsx,vue,js,mjs,css,json}"
+      files: git diff --cached --name-only
       run: bun run fmt:check
     web-typecheck:
       glob: "{apps/web,packages/api-client}/**/*.{ts,tsx,vue}"
+      files: git diff --cached --name-only
       run: bun run typecheck:web
     go-vet:
       root: apps/server
       glob: "*.go"
+      files: git diff --cached --name-only
       run: go vet ./...
     go-test:
       root: apps/server
       glob: "*.go"
-      run: go test -count=1 ./...
+      files: git diff --cached --name-only
+      run: go test ./...
