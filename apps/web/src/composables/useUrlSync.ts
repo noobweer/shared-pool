@@ -1,5 +1,5 @@
 import type { Space } from '@shared-pool/api-client'
-import { type Ref, onBeforeUnmount, watch } from 'vue'
+import { type Ref, nextTick, onScopeDispose, watch } from 'vue'
 import type { ItemKindFilter, ViewMode } from '@/stores/app'
 
 interface UrlSyncStore {
@@ -30,47 +30,52 @@ const VALID_KINDS = new Set<ItemKindFilter>([
  */
 export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: Ref<boolean>) {
   let applyingFromUrl = false
+  let applySeq = 0
 
   function applyFromUrl() {
     if (typeof window === 'undefined') return
+    const seq = ++applySeq
     applyingFromUrl = true
-    try {
-      const params = new URLSearchParams(window.location.search)
-      const spaceParam = params.get('space')
-      if (spaceParam) {
-        if (spaceParam === 'all') {
-          store.selectSpace('all')
-        } else {
-          const match = spaces.value.find((s) => s.id === spaceParam || s.short_id === spaceParam)
-          if (match) {
-            store.selectSpace(match.id)
-          }
-        }
-      } else {
+    const params = new URLSearchParams(window.location.search)
+    const spaceParam = params.get('space')
+    if (spaceParam) {
+      if (spaceParam === 'all') {
         store.selectSpace('all')
-      }
-      const viewParam = params.get('view')
-      if (viewParam === 'canvas' || viewParam === 'list') {
-        store.setViewMode(viewParam)
       } else {
-        store.setViewMode('list')
+        const match = spaces.value.find((s) => s.id === spaceParam || s.short_id === spaceParam)
+        if (match) {
+          store.selectSpace(match.id)
+        }
       }
-      const kindParam = params.get('kind') as ItemKindFilter | null
-      store.activeKind = kindParam && VALID_KINDS.has(kindParam) ? kindParam : 'all'
-      store.activeTag = params.get('tag') || null
-      store.searchQuery = params.get('q') || ''
-
-      const itemParam = params.get('item')?.trim()
-      if (itemParam && store.openItem) {
-        store.openItem(itemParam.replace(/^pool:/i, ''))
-      }
-    } finally {
-      applyingFromUrl = false
+    } else {
+      store.selectSpace('all')
     }
+    const viewParam = params.get('view')
+    if (viewParam === 'canvas' || viewParam === 'list') {
+      store.setViewMode(viewParam)
+    } else {
+      store.setViewMode('list')
+    }
+    const kindParam = params.get('kind') as ItemKindFilter | null
+    store.activeKind = kindParam && VALID_KINDS.has(kindParam) ? kindParam : 'all'
+    store.activeTag = params.get('tag') || null
+    store.searchQuery = params.get('q') || ''
+
+    const itemParam = params.get('item')?.trim()
+    if (itemParam && store.openItem) {
+      store.openItem(itemParam.replace(/^pool:/i, ''))
+    }
+    // Keep applyingFromUrl active until Vue flushes watchers triggered by the mutations above.
+    void nextTick(() => {
+      if (seq === applySeq) {
+        applyingFromUrl = false
+      }
+    })
   }
 
   function syncToUrl(push = false) {
     if (typeof window === 'undefined' || !enabled.value || applyingFromUrl) return
+    const currentParams = new URLSearchParams(window.location.search)
     const params = new URLSearchParams(window.location.search)
     if (store.activeSpaceId && store.activeSpaceId !== 'all') {
       const sp = spaces.value.find((s) => s.id === store.activeSpaceId)
@@ -90,14 +95,14 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
     if (store.searchQuery.trim()) params.set('q', store.searchQuery.trim())
     else params.delete('q')
 
+    // Compare canonical query strings so percent-encoding differences don't create duplicate entries.
+    if (params.toString() === currentParams.toString()) return
     const next = params.toString()
     const url = `${window.location.pathname}${next ? `?${next}` : ''}${window.location.hash}`
-    if (url !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
-      if (push) {
-        window.history.pushState(window.history.state, '', url)
-      } else {
-        window.history.replaceState(window.history.state, '', url)
-      }
+    if (push) {
+      window.history.pushState(window.history.state, '', url)
+    } else {
+      window.history.replaceState(window.history.state, '', url)
     }
   }
 
@@ -110,7 +115,7 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
 
   if (typeof window !== 'undefined') {
     window.addEventListener('popstate', onPopState)
-    onBeforeUnmount(() => {
+    onScopeDispose(() => {
       window.removeEventListener('popstate', onPopState)
     })
   }

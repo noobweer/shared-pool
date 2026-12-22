@@ -117,3 +117,50 @@ func TestHealthEndpoint(t *testing.T) {
 		t.Fatalf("health status = %d, want 200", rec.Code)
 	}
 }
+
+func TestOpenAPIInputValidationBounds(t *testing.T) {
+	mux := http.NewServeMux()
+	NewHumaAPI(mux, &Server{})
+	user := &db.User{ID: uuid.New(), Role: "owner"}
+
+	// list-items rejects limit > 200 and negative offset with 422, invalid space_id with 400.
+	for _, tc := range []struct {
+		name string
+		url  string
+		want int
+	}{
+		{"limit over max", "/api/v1/items?limit=201", http.StatusUnprocessableEntity},
+		{"negative offset", "/api/v1/items?offset=-1", http.StatusUnprocessableEntity},
+		{"invalid space_id", "/api/v1/items?space_id=not-a-uuid", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+			req = req.WithContext(auth.WithUser(req.Context(), user, auth.SourceSession))
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("GET %s status = %d, want %d (body: %s)", tc.url, rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+
+	// apply-auto-organize rejects > 50 sections at OpenAPI validation layer (422).
+	var buf bytes.Buffer
+	buf.WriteString(`{"plan":{"mode":"heuristic","sections":[`)
+	for i := range 51 {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		fmt.Fprintf(&buf, `{"title":"S%d","color":"neutral","x":0,"y":0,"width":640,"height":420,"item_ids":[]}`, i)
+	}
+	buf.WriteString(`],"placements":[]}}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/spaces/"+uuid.NewString()+"/auto-organize/apply", &buf)
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(auth.WithUser(req.Context(), user, auth.SourceSession))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("apply-auto-organize 51 sections status = %d, want 422 (body: %s)", rec.Code, rec.Body.String())
+	}
+}
