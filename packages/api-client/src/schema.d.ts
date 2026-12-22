@@ -1070,6 +1070,7 @@ export interface components {
        * @example https://example.com/schemas/UploadItemOutputBody.json
        */
       readonly $schema?: string
+      duplicate?: boolean
       item: components['schemas']['ItemDTO']
     }
     UserDTO: {
@@ -1753,6 +1754,7 @@ export interface operations {
         'multipart/form-data': {
           /** Format: binary */
           file: string
+          force?: string
           space_id?: string
           tags?: string
           title?: string

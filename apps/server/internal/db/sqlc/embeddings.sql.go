@@ -25,6 +25,71 @@ func (q *Queries) CountPendingEmbeddingsForUser(ctx context.Context, createdBy u
 	return column_1, err
 }
 
+const findDuplicateByMediaSHA256 = `-- name: FindDuplicateByMediaSHA256 :one
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at, s.name AS space_name, s.short_id AS space_short_id
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+WHERE i.created_by = $1
+  AND i.media_sha256 = $2
+  AND (s.owner_id = $1 OR sm.user_id = $1)
+ORDER BY i.created_at DESC
+LIMIT 1
+`
+
+type FindDuplicateByMediaSHA256Params struct {
+	UserID      uuid.UUID `json:"user_id"`
+	MediaSha256 string    `json:"media_sha256"`
+}
+
+type FindDuplicateByMediaSHA256Row struct {
+	Item         Item   `json:"item"`
+	SpaceName    string `json:"space_name"`
+	SpaceShortID string `json:"space_short_id"`
+}
+
+func (q *Queries) FindDuplicateByMediaSHA256(ctx context.Context, arg FindDuplicateByMediaSHA256Params) (FindDuplicateByMediaSHA256Row, error) {
+	row := q.db.QueryRow(ctx, findDuplicateByMediaSHA256, arg.UserID, arg.MediaSha256)
+	var i FindDuplicateByMediaSHA256Row
+	err := row.Scan(
+		&i.Item.ID,
+		&i.Item.ShortID,
+		&i.Item.SpaceID,
+		&i.Item.SectionID,
+		&i.Item.CreatedBy,
+		&i.Item.Kind,
+		&i.Item.Url,
+		&i.Item.CanonicalUrl,
+		&i.Item.Domain,
+		&i.Item.Title,
+		&i.Item.AiSummary,
+		&i.Item.UserNote,
+		&i.Item.UserNoteEn,
+		&i.Item.Tags,
+		&i.Item.MediaPath,
+		&i.Item.ThumbPath,
+		&i.Item.MediaWidth,
+		&i.Item.MediaHeight,
+		&i.Item.CanvasPlaced,
+		&i.Item.CanvasX,
+		&i.Item.CanvasY,
+		&i.Item.CanvasW,
+		&i.Item.EnrichmentStatus,
+		&i.Item.RawMeta,
+		&i.Item.SearchVector,
+		&i.Item.CreatedAt,
+		&i.Item.UpdatedAt,
+		&i.Item.MediaSha256,
+		&i.Item.Embedding,
+		&i.Item.EmbeddingStatus,
+		&i.Item.EmbeddingModel,
+		&i.Item.EmbeddingUpdatedAt,
+		&i.SpaceName,
+		&i.SpaceShortID,
+	)
+	return i, err
+}
+
 const findSimilarItemsForUser = `-- name: FindSimilarItemsForUser :many
 WITH target AS (
     SELECT i.id, i.embedding, i.embedding_model

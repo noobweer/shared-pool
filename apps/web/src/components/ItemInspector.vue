@@ -298,6 +298,7 @@ async function triggerReEnrich() {
             />
             <SimilarItemsSection
               :items="similarItems"
+              :source-kind="item.kind"
               @select="(it: Item) => app.openItem(it.id)"
             />
           </div>
@@ -376,6 +377,7 @@ async function triggerReEnrich() {
             />
             <SimilarItemsSection
               :items="similarItems"
+              :source-kind="item.kind"
               @select="(it: Item) => app.openItem(it.id)"
             />
 

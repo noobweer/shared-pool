@@ -113,4 +113,16 @@ WHERE i.id <> t.id
 ORDER BY i.embedding <=> t.embedding
 LIMIT sqlc.arg('limit_count');
 
+-- name: FindDuplicateByMediaSHA256 :one
+SELECT sqlc.embed(i), s.name AS space_name, s.short_id AS space_short_id
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
+WHERE i.created_by = $1
+  AND i.media_sha256 = $2
+  AND (s.owner_id = $1 OR sm.user_id = $1)
+ORDER BY i.created_at DESC
+LIMIT 1;
+
+
 

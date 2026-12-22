@@ -20,6 +20,7 @@ type uploadItemForm struct {
 	Title    string        `form:"title" required:"false" maxLength:"300"`
 	UserNote string        `form:"user_note" required:"false" maxLength:"4000"`
 	Tags     string        `form:"tags" required:"false" maxLength:"1000"`
+	Force    string        `form:"force" required:"false" maxLength:"8"`
 }
 
 type UploadItemInput struct {
@@ -29,7 +30,8 @@ type UploadItemInput struct {
 type UploadItemOutput struct {
 	Status int
 	Body   struct {
-		Item ItemDTO `json:"item"`
+		Item      ItemDTO `json:"item"`
+		Duplicate bool    `json:"duplicate,omitempty"`
 	}
 }
 
@@ -81,6 +83,7 @@ func (s *Server) registerUpload(api huma.API, itemsLimiter *auth.IPRateLimiter) 
 		if rawTags := strings.TrimSpace(data.Tags); rawTags != "" {
 			tags = strings.Split(rawTags, ",")
 		}
+		force := strings.EqualFold(strings.TrimSpace(data.Force), "true") || strings.TrimSpace(data.Force) == "1"
 
 		res, err := s.PoolSvc.IngestImage(ctx, pool.IngestImageInput{
 			UserID:        u.ID,
@@ -92,6 +95,7 @@ func (s *Server) registerUpload(api huma.API, itemsLimiter *auth.IPRateLimiter) 
 			FallbackTitle: data.File.Filename,
 			UserNote:      data.UserNote,
 			Tags:          tags,
+			Force:         force,
 			Body:          data.File,
 		})
 		if err != nil {
@@ -104,7 +108,12 @@ func (s *Server) registerUpload(api huma.API, itemsLimiter *auth.IPRateLimiter) 
 			return nil, internalErr("save uploaded item", err)
 		}
 
-		out := &UploadItemOutput{Status: http.StatusCreated}
+		status := http.StatusCreated
+		if res.Duplicate {
+			status = http.StatusOK
+		}
+		out := &UploadItemOutput{Status: status}
+		out.Body.Duplicate = res.Duplicate
 		out.Body.Item = toItemDTO(res.Item, res.SpaceName, res.SpaceShortID)
 		return out, nil
 	})
