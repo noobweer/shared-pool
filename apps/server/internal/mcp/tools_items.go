@@ -23,6 +23,7 @@ type searchItemsInput struct {
 	Space string `json:"space,omitempty" jsonschema:"Optional space name or short_id to narrow results"`
 	Kind  string `json:"kind,omitempty" jsonschema:"Optional source kind filter: web, pinterest, x, reddit, youtube, image"`
 	Tag   string `json:"tag,omitempty" jsonschema:"Optional single tag filter (without #)"`
+	Mode  string `json:"mode,omitempty" jsonschema:"Optional search mode: auto (hybrid RRF, default), lexical, or semantic"`
 	Limit int32  `json:"limit,omitempty" jsonschema:"Maximum number of results (default 10, max 30)"`
 }
 
@@ -86,12 +87,13 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			spacePtr = &sp.ID
 		}
 
-		rows, err := deps.PoolSvc.ListItems(ctx, pool.ListItemsFilter{
+		res, err := deps.PoolSvc.SearchItems(ctx, pool.ListItemsFilter{
 			UserID:  u.ID,
 			SpaceID: spacePtr,
 			Kind:    in.Kind,
 			Tag:     in.Tag,
 			Query:   in.Query,
+			Mode:    in.Mode,
 			Limit:   clampLimit(in.Limit, 10, 30),
 			Offset:  0,
 		})
@@ -100,8 +102,8 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 			return nil, nil, errors.New("internal error")
 		}
 
-		results := make([]map[string]any, 0, len(rows))
-		for _, r := range rows {
+		results := make([]map[string]any, 0, len(res.Items))
+		for _, r := range res.Items {
 			results = append(results, map[string]any{
 				"ref_tag":      "pool:" + r.Item.ShortID,
 				"title":        r.Item.Title,
@@ -115,7 +117,11 @@ func registerItemTools(s *mcp.Server, deps Deps) {
 				"has_image":    r.Item.ThumbPath != "" || r.Item.MediaPath != "",
 			})
 		}
-		return jsonTextResult(map[string]any{"count": len(results), "results": results}), nil, nil
+		return jsonTextResult(map[string]any{
+			"count":       len(results),
+			"search_mode": res.SearchMode,
+			"results":     results,
+		}), nil, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{

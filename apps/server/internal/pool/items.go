@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/shared-pool/server/internal/ai"
 	"github.com/shared-pool/server/internal/auth"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/events"
@@ -25,6 +24,7 @@ type ListItemsFilter struct {
 	Kind    string
 	Tag     string
 	Query   string
+	Mode    string
 	Limit   int32
 	Offset  int32
 }
@@ -92,34 +92,8 @@ func stripPoolPrefix(raw string) string {
 }
 
 func (s *Service) ListItems(ctx context.Context, f ListItemsFilter) ([]db.ListItemsRow, error) {
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 60
-	} else if limit > 200 {
-		limit = 200
-	}
-	offset := f.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	params := db.ListItemsParams{
-		UserID:      f.UserID,
-		LimitCount:  limit,
-		OffsetCount: offset,
-	}
-	if f.SpaceID != nil && *f.SpaceID != uuid.Nil {
-		params.SpaceID = uuid.NullUUID{UUID: *f.SpaceID, Valid: true}
-	}
-	if k := strings.TrimSpace(f.Kind); k != "" {
-		params.Kind = &k
-	}
-	if t := ai.SanitizeTag(f.Tag); t != "" {
-		params.Tag = &t
-	}
-	if q := strings.TrimSpace(f.Query); q != "" {
-		params.Query = &q
-	}
-	return s.Queries.ListItems(ctx, params)
+	limit, offset := clampLimitOffset(f.Limit, f.Offset)
+	return s.Queries.ListItems(ctx, s.buildListItemsParams(f, limit, offset))
 }
 
 func (s *Service) GetItemByRef(ctx context.Context, userID uuid.UUID, rawRef string) (*ItemRecord, error) {

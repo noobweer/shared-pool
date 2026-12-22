@@ -65,3 +65,22 @@ WHERE created_by = $1
 SELECT media_path, thumb_path
 FROM items
 WHERE media_path <> '' OR thumb_path <> '';
+
+-- name: SearchItemsSemantic :many
+SELECT sqlc.embed(i),
+       s.name AS space_name,
+       s.short_id AS space_short_id,
+       (1 - (i.embedding <=> sqlc.arg('query_embedding')::vector(768)))::float8 AS similarity
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = sqlc.arg('user_id')
+WHERE (s.owner_id = sqlc.arg('user_id') OR sm.user_id = sqlc.arg('user_id'))
+  AND (sqlc.narg('space_id')::uuid IS NULL OR i.space_id = sqlc.narg('space_id'))
+  AND (sqlc.narg('kind')::text IS NULL OR i.kind = sqlc.narg('kind'))
+  AND (sqlc.narg('tag')::text IS NULL OR sqlc.narg('tag')::text = ANY(i.tags))
+  AND i.embedding_status = 'done'
+  AND i.embedding IS NOT NULL
+  AND i.embedding_model = sqlc.arg('embedding_model')::text
+ORDER BY i.embedding <=> sqlc.arg('query_embedding')::vector(768)
+LIMIT sqlc.arg('limit_count');
+

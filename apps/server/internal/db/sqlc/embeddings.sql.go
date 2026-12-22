@@ -199,6 +199,106 @@ func (q *Queries) ResetItemEmbeddingPending(ctx context.Context, id uuid.UUID) e
 	return err
 }
 
+const searchItemsSemantic = `-- name: SearchItemsSemantic :many
+SELECT i.id, i.short_id, i.space_id, i.section_id, i.created_by, i.kind, i.url, i.canonical_url, i.domain, i.title, i.ai_summary, i.user_note, i.user_note_en, i.tags, i.media_path, i.thumb_path, i.media_width, i.media_height, i.canvas_placed, i.canvas_x, i.canvas_y, i.canvas_w, i.enrichment_status, i.raw_meta, i.search_vector, i.created_at, i.updated_at, i.media_sha256, i.embedding, i.embedding_status, i.embedding_model, i.embedding_updated_at,
+       s.name AS space_name,
+       s.short_id AS space_short_id,
+       (1 - (i.embedding <=> $1::vector(768)))::float8 AS similarity
+FROM items i
+JOIN spaces s ON s.id = i.space_id
+LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
+WHERE (s.owner_id = $2 OR sm.user_id = $2)
+  AND ($3::uuid IS NULL OR i.space_id = $3)
+  AND ($4::text IS NULL OR i.kind = $4)
+  AND ($5::text IS NULL OR $5::text = ANY(i.tags))
+  AND i.embedding_status = 'done'
+  AND i.embedding IS NOT NULL
+  AND i.embedding_model = $6::text
+ORDER BY i.embedding <=> $1::vector(768)
+LIMIT $7
+`
+
+type SearchItemsSemanticParams struct {
+	QueryEmbedding pgvector_go.Vector `json:"query_embedding"`
+	UserID         uuid.UUID          `json:"user_id"`
+	SpaceID        uuid.NullUUID      `json:"space_id"`
+	Kind           *string            `json:"kind"`
+	Tag            *string            `json:"tag"`
+	EmbeddingModel string             `json:"embedding_model"`
+	LimitCount     int32              `json:"limit_count"`
+}
+
+type SearchItemsSemanticRow struct {
+	Item         Item    `json:"item"`
+	SpaceName    string  `json:"space_name"`
+	SpaceShortID string  `json:"space_short_id"`
+	Similarity   float64 `json:"similarity"`
+}
+
+func (q *Queries) SearchItemsSemantic(ctx context.Context, arg SearchItemsSemanticParams) ([]SearchItemsSemanticRow, error) {
+	rows, err := q.db.Query(ctx, searchItemsSemantic,
+		arg.QueryEmbedding,
+		arg.UserID,
+		arg.SpaceID,
+		arg.Kind,
+		arg.Tag,
+		arg.EmbeddingModel,
+		arg.LimitCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SearchItemsSemanticRow{}
+	for rows.Next() {
+		var i SearchItemsSemanticRow
+		if err := rows.Scan(
+			&i.Item.ID,
+			&i.Item.ShortID,
+			&i.Item.SpaceID,
+			&i.Item.SectionID,
+			&i.Item.CreatedBy,
+			&i.Item.Kind,
+			&i.Item.Url,
+			&i.Item.CanonicalUrl,
+			&i.Item.Domain,
+			&i.Item.Title,
+			&i.Item.AiSummary,
+			&i.Item.UserNote,
+			&i.Item.UserNoteEn,
+			&i.Item.Tags,
+			&i.Item.MediaPath,
+			&i.Item.ThumbPath,
+			&i.Item.MediaWidth,
+			&i.Item.MediaHeight,
+			&i.Item.CanvasPlaced,
+			&i.Item.CanvasX,
+			&i.Item.CanvasY,
+			&i.Item.CanvasW,
+			&i.Item.EnrichmentStatus,
+			&i.Item.RawMeta,
+			&i.Item.SearchVector,
+			&i.Item.CreatedAt,
+			&i.Item.UpdatedAt,
+			&i.Item.MediaSha256,
+			&i.Item.Embedding,
+			&i.Item.EmbeddingStatus,
+			&i.Item.EmbeddingModel,
+			&i.Item.EmbeddingUpdatedAt,
+			&i.SpaceName,
+			&i.SpaceShortID,
+			&i.Similarity,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setItemEmbedding = `-- name: SetItemEmbedding :exec
 UPDATE items
 SET
