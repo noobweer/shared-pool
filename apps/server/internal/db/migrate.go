@@ -44,7 +44,7 @@ func ConnectAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, 
 	sqlDB := stdlib.OpenDBFromPool(pool)
 	defer sqlDB.Close()
 
-	migCtx, migCancel := context.WithTimeout(ctx, 30*time.Second)
+	migCtx, migCancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer migCancel()
 	if err := runMigrations(migCtx, sqlDB); err != nil {
 		pool.Close()
