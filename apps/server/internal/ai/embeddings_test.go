@@ -1,9 +1,14 @@
 package ai
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"strings"
 	"testing"
 
+	"github.com/HugoSmits86/nativewebp"
 	"github.com/google/uuid"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 )
@@ -69,5 +74,34 @@ func TestBuildItemEmbeddingTextHasNoTaskPrefix(t *testing.T) {
 	}
 	if !strings.Contains(txt, "great grid layout") || strings.Contains(txt, "классная сетка") {
 		t.Fatalf("expected UserNoteEn to be preferred over raw UserNote: %q", txt)
+	}
+}
+
+func TestPrepareEmbedImageBytesWebPToPNG(t *testing.T) {
+	// JPEG passes through untouched.
+	rawJPG := []byte{0xff, 0xd8, 0xff}
+	out, mime, ok := prepareEmbedImageBytes(rawJPG, "image/jpeg")
+	if !ok || mime != "image/jpeg" || !bytes.Equal(out, rawJPG) {
+		t.Fatalf("jpeg passthrough failed: ok=%v mime=%q", ok, mime)
+	}
+
+	// WebP is decoded and re-encoded to valid PNG bytes for Gemini Developer API compatibility.
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	var webpBuf bytes.Buffer
+	if err := nativewebp.Encode(&webpBuf, img, nil); err != nil {
+		t.Fatalf("encode webp: %v", err)
+	}
+	pngBytes, pngMIME, ok := prepareEmbedImageBytes(webpBuf.Bytes(), "image/webp")
+	if !ok || pngMIME != "image/png" {
+		t.Fatalf("webp conversion failed: ok=%v mime=%q", ok, pngMIME)
+	}
+	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+		t.Fatalf("converted bytes are not valid png: %v", err)
+	}
+
+	// Corrupt WebP gracefully skips image part instead of crashing.
+	if _, _, ok := prepareEmbedImageBytes([]byte("not-a-webp"), "image/webp"); ok {
+		t.Fatal("expected corrupt webp to return ok=false")
 	}
 }

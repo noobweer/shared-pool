@@ -1,9 +1,14 @@
 package ai
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"log/slog"
 	"math"
@@ -16,6 +21,7 @@ import (
 	"github.com/pgvector/pgvector-go"
 	db "github.com/shared-pool/server/internal/db/sqlc"
 	"github.com/shared-pool/server/internal/media"
+	_ "golang.org/x/image/webp"
 	"google.golang.org/genai"
 )
 
@@ -150,7 +156,9 @@ func (s *Service) buildItemEmbedContent(it db.Item) *genai.Content {
 				data, rErr := io.ReadAll(io.LimitReader(f, maxEmbedImageBytes+1))
 				_ = f.Close()
 				if rErr == nil && len(data) > 0 && len(data) <= maxEmbedImageBytes {
-					parts = append(parts, genai.NewPartFromBytes(data, media.ImageMIMEType(it.ThumbPath)))
+					if imgBytes, imgMIME, ok := prepareEmbedImageBytes(data, media.ImageMIMEType(it.ThumbPath)); ok {
+						parts = append(parts, genai.NewPartFromBytes(imgBytes, imgMIME))
+					}
 				}
 			}
 		}
@@ -159,6 +167,28 @@ func (s *Service) buildItemEmbedContent(it db.Item) *genai.Content {
 		return nil
 	}
 	return &genai.Content{Role: genai.RoleUser, Parts: parts}
+}
+
+// prepareEmbedImageBytes ensures inline images sent to Gemini Developer API's gemini-embedding-2
+// use PNG or JPEG (AI Studio docs specify PNG/JPEG only for embedContent, whereas stored UI
+// thumbnails are often lossless WebP).
+func prepareEmbedImageBytes(data []byte, mime string) ([]byte, string, bool) {
+	if mime == "image/jpeg" || mime == "image/png" {
+		return data, mime, true
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", false
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err == nil && pngBuf.Len() <= maxEmbedImageBytes {
+		return pngBuf.Bytes(), "image/png", true
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 85}); err == nil && jpgBuf.Len() <= maxEmbedImageBytes {
+		return jpgBuf.Bytes(), "image/jpeg", true
+	}
+	return nil, "", false
 }
 
 func embedConfig() *genai.EmbedContentConfig {
