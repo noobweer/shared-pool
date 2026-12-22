@@ -97,9 +97,14 @@ watch(url, () => {
   duplicateItem.value = null
 })
 
+watch(tab, () => {
+  duplicateItem.value = null
+})
+
 function onFileInput(e: Event) {
   const input = e.target as HTMLInputElement
   pickFile(input.files?.[0])
+  input.value = ''
 }
 
 function onDrop(e: DragEvent) {
@@ -115,6 +120,7 @@ function parseTags(): string[] {
 }
 
 async function submit(force = false) {
+  if (loading.value) return
   loading.value = true
   duplicateItem.value = null
   try {

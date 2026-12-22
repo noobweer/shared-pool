@@ -2,7 +2,7 @@
 import type { Item, Space } from '@shared-pool/api-client'
 import { useDebounceFn } from '@vueuse/core'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { type ComponentPublicInstance, computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { useCopyTag } from '@/composables/useCopyTag'
 import { useTheme } from '@/composables/useTheme'
@@ -30,15 +30,29 @@ const { toggleTheme } = useTheme()
 const query = ref('')
 const results = ref<Item[]>([])
 const loading = ref(false)
+const hasFetched = ref(false)
 const searchError = ref(false)
 const activeIndex = ref(0)
-const itemRowRefs = ref<HTMLElement[]>([])
+const rowElMap = new Map<string, HTMLElement>()
 let searchAbort: AbortController | null = null
+
+function setRowRef(id: string, el: Element | ComponentPublicInstance | null) {
+  if (el instanceof HTMLElement) {
+    rowElMap.set(id, el)
+  } else {
+    rowElMap.delete(id)
+  }
+}
 
 const matchingSpaces = computed(() => {
   const q = query.value.trim().toLowerCase()
   if (!q) return props.spaces
   return props.spaces.filter((sp) => sp.name.toLowerCase().includes(q))
+})
+
+const activeOptionId = computed(() => {
+  const active = results.value[activeIndex.value]
+  return active ? `cmd-item-${active.id}` : undefined
 })
 
 const runSearch = useDebounceFn(async (q: string) => {
@@ -55,13 +69,16 @@ const runSearch = useDebounceFn(async (q: string) => {
     if (controller.signal.aborted) return
     if (error) {
       searchError.value = true
+      hasFetched.value = true
       return
     }
     results.value = data?.items ?? []
     activeIndex.value = 0
+    hasFetched.value = true
   } catch {
     if (!controller.signal.aborted) {
       searchError.value = true
+      hasFetched.value = true
     }
   } finally {
     if (searchAbort === controller) {
@@ -79,16 +96,24 @@ watch(
   (isOpen) => {
     if (isOpen) {
       query.value = ''
+      results.value = []
+      searchError.value = false
+      hasFetched.value = false
+      loading.value = true
       activeIndex.value = 0
       runSearch('')
     } else {
       searchAbort?.abort()
+      rowElMap.clear()
     }
   },
 )
 
 watch(query, (q) => {
-  if (props.open) runSearch(q)
+  if (!props.open) return
+  loading.value = true
+  searchError.value = false
+  runSearch(q)
 })
 
 function pickItem(item: Item) {
@@ -101,16 +126,22 @@ function pickSpace(id: string) {
   emit('update:open', false)
 }
 
+function scrollActiveIntoView() {
+  const active = results.value[activeIndex.value]
+  if (!active) return
+  nextTick(() => rowElMap.get(active.id)?.scrollIntoView({ block: 'nearest' }))
+}
+
 function onInputKeydown(e: KeyboardEvent) {
-  if (results.value.length === 0) return
+  if (e.isComposing || results.value.length === 0) return
   if (e.key === 'ArrowDown') {
     e.preventDefault()
     activeIndex.value = (activeIndex.value + 1) % results.value.length
-    nextTick(() => itemRowRefs.value[activeIndex.value]?.scrollIntoView({ block: 'nearest' }))
+    scrollActiveIntoView()
   } else if (e.key === 'ArrowUp') {
     e.preventDefault()
     activeIndex.value = (activeIndex.value - 1 + results.value.length) % results.value.length
-    nextTick(() => itemRowRefs.value[activeIndex.value]?.scrollIntoView({ block: 'nearest' }))
+    scrollActiveIntoView()
   } else if (e.key === 'Enter') {
     const picked = results.value[activeIndex.value]
     if (picked) {
@@ -122,7 +153,7 @@ function onInputKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <!-- Intentionally zero open/close animation (emil-design-eng: high-frequency keyboard action) -->
+  <!-- Intentionally zero open/close animation (high-frequency keyboard action) -->
   <DialogRoot :open="open" @update:open="emit('update:open', $event)">
     <DialogPortal>
       <DialogOverlay class="fixed inset-0 z-[var(--z-modal)] bg-black/35" />
@@ -140,6 +171,11 @@ function onInputKeydown(e: KeyboardEvent) {
             id="command-palette-search"
             v-model="query"
             type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            :aria-expanded="results.length > 0"
+            aria-controls="command-palette-listbox"
+            :aria-activedescendant="activeOptionId"
             autofocus
             placeholder="Search saved references, tags, notes, or spaces…"
             class="w-full bg-transparent text-[13.5px] text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
@@ -150,14 +186,23 @@ function onInputKeydown(e: KeyboardEvent) {
 
         <div class="max-h-[60dvh] overflow-y-auto p-1.5">
           <!-- Matching items -->
-          <div v-if="results.length > 0" class="mb-2">
+          <div
+            v-if="results.length > 0"
+            id="command-palette-listbox"
+            role="listbox"
+            aria-label="Matching references"
+            class="mb-2"
+          >
             <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">
               {{ query.trim() ? 'Matches' : 'Recent saves' }}
             </div>
             <div
               v-for="(item, idx) in results"
+              :id="`cmd-item-${item.id}`"
               :key="item.id"
-              ref="itemRowRefs"
+              :ref="(el) => setRowRef(item.id, el)"
+              role="option"
+              :aria-selected="idx === activeIndex"
               class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 transition-colors"
               :class="idx === activeIndex ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'"
               @mouseenter="activeIndex = idx"
@@ -168,8 +213,8 @@ function onInputKeydown(e: KeyboardEvent) {
                 @click="pickItem(item)"
               >
                 <img
-                  v-if="item.thumb_url"
-                  :src="resolveMediaUrl(item.thumb_url)"
+                  v-if="item.thumb_url || item.media_url"
+                  :src="resolveMediaUrl(item.thumb_url || item.media_url)"
                   alt=""
                   class="size-8 shrink-0 rounded-lg object-cover"
                 />
@@ -209,7 +254,14 @@ function onInputKeydown(e: KeyboardEvent) {
           </div>
 
           <div
-            v-else-if="!loading && query.trim() && matchingSpaces.length === 0"
+            v-else-if="loading && !hasFetched"
+            class="px-3 py-6 text-center text-[12px] text-[var(--fg-muted)]"
+          >
+            Searching…
+          </div>
+
+          <div
+            v-else-if="!loading && hasFetched && query.trim() && matchingSpaces.length === 0"
             class="px-3 py-6 text-center text-[12px] text-[var(--fg-muted)]"
           >
             No references match "{{ query }}"

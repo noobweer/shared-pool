@@ -58,13 +58,3 @@ defineProps<{
     </div>
   </div>
 </template>
-
-<style scoped>
-.sp-stage-layer {
-  @media (prefers-reduced-motion: no-preference) {
-    transition:
-      opacity 260ms var(--ease-out),
-      transform 320ms var(--ease-out);
-  }
-}
-</style>

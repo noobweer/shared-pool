@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useMediaQuery } from '@vueuse/core'
 import { TooltipContent, TooltipPortal, TooltipRoot, TooltipTrigger } from 'reka-ui'
+import { useCanHover } from '@/composables/useCanHover'
 import { cn } from '@/lib/cn'
 
 defineProps<{
@@ -8,6 +8,7 @@ defineProps<{
   shortcut?: string
   active?: boolean
   danger?: boolean
+  disabled?: boolean
   size?: 'sm' | 'md'
   class?: string
 }>()
@@ -17,18 +18,19 @@ defineEmits<{
 }>()
 
 // Only mount tooltips on true hover-capable fine pointers (no sticky touch tooltips on mobile)
-const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
+const canHover = useCanHover()
 </script>
 
 <template>
-  <TooltipRoot v-if="canHover" disable-closing-trigger>
+  <TooltipRoot v-if="canHover && !disabled" disable-closing-trigger>
     <TooltipTrigger as-child>
       <button
         type="button"
         :aria-label="label"
+        :disabled="disabled"
         :class="
           cn(
-            'pressable inline-flex items-center justify-center rounded-lg text-[var(--fg-secondary)] select-none cursor-pointer',
+            'pressable inline-flex items-center justify-center rounded-lg text-[var(--fg-secondary)] select-none cursor-pointer disabled:pointer-events-none disabled:opacity-45',
             size === 'sm' ? 'size-8' : 'size-9',
             active && 'bg-[var(--bg-subtle)] text-[var(--fg-primary)]',
             !active && !danger && 'hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]',
@@ -58,9 +60,10 @@ const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
     v-else
     type="button"
     :aria-label="label"
+    :disabled="disabled"
     :class="
       cn(
-        'pressable inline-flex items-center justify-center rounded-lg text-[var(--fg-secondary)] select-none cursor-pointer',
+        'pressable inline-flex items-center justify-center rounded-lg text-[var(--fg-secondary)] select-none cursor-pointer disabled:pointer-events-none disabled:opacity-45',
         size === 'sm' ? 'size-8' : 'size-9',
         active && 'bg-[var(--bg-subtle)] text-[var(--fg-primary)]',
         danger && 'active:bg-[var(--danger-tint)] active:text-[var(--danger)]',

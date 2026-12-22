@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { APIToken, Invite, User } from '@shared-pool/api-client'
-import { useClipboard, useMediaQuery } from '@vueuse/core'
 import {
   AlertDialogAction,
   AlertDialogCancel,
@@ -19,6 +18,8 @@ import {
 import { computed, nextTick, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
+import { useCanHover } from '@/composables/useCanHover'
+import { copyTextWithToast } from '@/composables/useCopyTag'
 import { useTheme, type ThemePreference } from '@/composables/useTheme'
 import { API_BASE_URL, api } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
@@ -40,8 +41,7 @@ const emit = defineEmits<{
 }>()
 
 const { preference, setTheme } = useTheme()
-const { copy } = useClipboard({ legacy: true })
-const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
+const canHover = useCanHover()
 
 function onCloseAutoFocus(e: Event) {
   if (!canHover.value) e.preventDefault()
@@ -53,6 +53,7 @@ const aiStatus = ref<{ configured: boolean; model: string; pending_count: number
 const newTokenName = ref('')
 const revealedToken = ref('')
 const loading = ref(false)
+const creatingInvite = ref(false)
 const unlinkingTelegram = ref(false)
 const tokenToRevoke = ref<APIToken | null>(null)
 const revoking = ref(false)
@@ -61,16 +62,29 @@ const nameDraft = ref('')
 const nameInputRef = ref<HTMLInputElement | null>(null)
 const savingName = ref(false)
 const deletingInviteCode = ref<string | null>(null)
+let loadSeq = 0
 
 async function loadData() {
-  const [tokRes, invRes, aiRes] = await Promise.all([
-    api.GET('/api/v1/auth/tokens'),
-    props.user.role === 'owner' ? api.GET('/api/v1/auth/invites') : Promise.resolve({ data: null }),
-    api.GET('/api/v1/ai/status'),
-  ])
-  tokens.value = tokRes.data?.tokens ?? []
-  invites.value = invRes.data?.invites ?? []
-  aiStatus.value = aiRes.data ?? null
+  const seq = ++loadSeq
+  try {
+    const [tokRes, invRes, aiRes] = await Promise.all([
+      api.GET('/api/v1/auth/tokens'),
+      props.user.role === 'owner'
+        ? api.GET('/api/v1/auth/invites')
+        : Promise.resolve({ data: null, error: null }),
+      api.GET('/api/v1/ai/status'),
+    ])
+    if (seq !== loadSeq) return
+    if (tokRes.error || invRes.error || aiRes.error) {
+      toast.error('Some settings could not be loaded')
+    }
+    if (tokRes.data) tokens.value = tokRes.data.tokens ?? []
+    if (invRes.data) invites.value = invRes.data.invites ?? []
+    if (aiRes.data) aiStatus.value = aiRes.data
+  } catch {
+    if (seq !== loadSeq) return
+    toast.error('Network error loading settings')
+  }
 }
 
 watch(
@@ -80,6 +94,11 @@ watch(
       revealedToken.value = ''
       editingName.value = false
       loadData()
+    } else {
+      loadSeq++
+      revealedToken.value = ''
+      editingName.value = false
+      tokenToRevoke.value = null
     }
   },
 )
@@ -94,6 +113,7 @@ function startEditName() {
 }
 
 async function saveDisplayName() {
+  if (savingName.value) return
   const next = nameDraft.value.trim()
   if (!next || next === props.user.display_name) {
     editingName.value = false
@@ -119,21 +139,22 @@ async function saveDisplayName() {
 }
 
 async function createToken() {
-  if (!newTokenName.value.trim()) return
+  if (loading.value || !newTokenName.value.trim()) return
   loading.value = true
   try {
     const { data, error } = await api.POST('/api/v1/auth/tokens', {
       body: { name: newTokenName.value.trim() },
     })
     if (error || !data) {
-      toast.error('Failed to create token')
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to create token')
       return
     }
     revealedToken.value = data.raw_token
     newTokenName.value = ''
     tokens.value.unshift(data.token)
-    await copy(data.raw_token)
-    toast.success('API token created & copied')
+    await copyTextWithToast(data.raw_token, 'API token created & copied')
+  } catch {
+    toast.error('Network error creating token')
   } finally {
     loading.value = false
   }
@@ -162,6 +183,7 @@ async function confirmRevokeToken() {
 }
 
 async function unlinkTelegram() {
+  if (unlinkingTelegram.value) return
   unlinkingTelegram.value = true
   try {
     const { error } = await api.DELETE('/api/v1/auth/telegram')
@@ -189,14 +211,21 @@ function inviteStatus(inv: Invite): 'Used' | 'Expired' | 'Active' {
 }
 
 async function createInvite() {
-  const { data, error } = await api.POST('/api/v1/auth/invites')
-  if (error || !data) {
-    toast.error('Failed to create invite')
-    return
+  if (creatingInvite.value) return
+  creatingInvite.value = true
+  try {
+    const { data, error } = await api.POST('/api/v1/auth/invites')
+    if (error || !data) {
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to create invite')
+      return
+    }
+    invites.value.unshift(data.invite)
+    await copyTextWithToast(inviteLink(data.invite.code), 'Invite link copied')
+  } catch {
+    toast.error('Network error creating invite')
+  } finally {
+    creatingInvite.value = false
   }
-  invites.value.unshift(data.invite)
-  await copy(inviteLink(data.invite.code))
-  toast.success('Invite link copied')
 }
 
 async function deleteInvite(code: string) {
@@ -230,7 +259,7 @@ async function handleLogout() {
 }
 
 const mcpEndpoint = computed(() => {
-  const base = API_BASE_URL || window.location.origin.replace(':5173', ':8080')
+  const base = API_BASE_URL || window.location.origin
   return `${base}/mcp`
 })
 
@@ -338,6 +367,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                 id="settings-token-name"
                 v-model="newTokenName"
                 type="text"
+                maxlength="64"
                 placeholder="e.g. Antigravity MCP"
                 class="sp-field h-9 flex-1 rounded-xl px-3 text-[13px] placeholder:text-[var(--fg-muted)]"
               />
@@ -358,10 +388,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
               <IconButton
                 label="Copy token"
                 size="sm"
-                @click="
-                  copy(revealedToken);
-                  toast.success('Copied')
-                "
+                @click="copyTextWithToast(revealedToken, 'Copied')"
               >
                 <SolarCopyLinear class="size-3.5" />
               </IconButton>
@@ -404,10 +431,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                 <IconButton
                   label="Copy endpoint URL"
                   size="sm"
-                  @click="
-                    copy(mcpEndpoint);
-                    toast.success('Endpoint URL copied')
-                  "
+                  @click="copyTextWithToast(mcpEndpoint, 'Endpoint URL copied')"
                 >
                   <SolarCopyLinear aria-hidden="true" class="size-4" />
                 </IconButton>
@@ -422,10 +446,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                 <button
                   type="button"
                   class="pressable flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--fg-primary)] shadow-[var(--shadow-card)] hover:bg-[var(--bg-hover)]"
-                  @click="
-                    copy(mcpSetupPrompt);
-                    toast.success('Agent setup prompt copied')
-                  "
+                  @click="copyTextWithToast(mcpSetupPrompt, 'Agent setup prompt copied')"
                 >
                   <SolarCopyLinear aria-hidden="true" class="size-3.5" />
                   <span>Copy prompt</span>
@@ -469,10 +490,11 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
               </h3>
               <button
                 type="button"
-                class="pressable cursor-pointer rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium hover:bg-[var(--bg-hover)]"
+                :disabled="creatingInvite"
+                class="pressable cursor-pointer rounded-md bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
                 @click="createInvite"
               >
-                Generate link
+                {{ creatingInvite ? 'Generating…' : 'Generate link' }}
               </button>
             </div>
             <div v-if="invites.length > 0" class="space-y-1">
@@ -490,10 +512,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                     v-if="inviteStatus(inv) === 'Active'"
                     label="Copy invite link"
                     size="sm"
-                    @click="
-                      copy(inviteLink(inv.code));
-                      toast.success('Invite link copied')
-                    "
+                    @click="copyTextWithToast(inviteLink(inv.code), 'Invite link copied')"
                   >
                     <SolarCopyLinear aria-hidden="true" class="size-3.5" />
                   </IconButton>
@@ -508,6 +527,9 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
                   </IconButton>
                 </div>
               </div>
+              <p v-if="invites.length > 8" class="px-1 pt-0.5 text-[11px] text-[var(--fg-muted)]">
+                Showing 8 of {{ invites.length }} invites
+              </p>
             </div>
           </section>
 
@@ -590,7 +612,7 @@ const themeOptions: { id: ThemePreference; label: string }[] = [
           <AlertDialogAction
             :disabled="revoking"
             class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white disabled:opacity-50"
-            @click="confirmRevokeToken"
+            @click.prevent="confirmRevokeToken"
           >
             {{ revoking ? 'Revoking…' : 'Revoke token' }}
           </AlertDialogAction>

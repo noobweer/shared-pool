@@ -19,17 +19,12 @@ import {
 import { DrawerContent, DrawerOverlay, DrawerPortal, DrawerRoot, DrawerTitle } from 'vaul-vue'
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
+import ItemInspectorActions from '@/components/inspector/ItemInspectorActions.vue'
 import ItemInspectorForm from '@/components/inspector/ItemInspectorForm.vue'
-import IconButton from '@/components/ui/IconButton.vue'
+import { useCanHover } from '@/composables/useCanHover'
 import { useCopyTag } from '@/composables/useCopyTag'
 import { api } from '@/lib/api'
 import { useAppStore } from '@/stores/app'
-import SolarArrowRightUpLinear from '~icons/solar/arrow-right-up-linear'
-import SolarCheckCircleBoldDuotone from '~icons/solar/check-circle-bold-duotone'
-import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
-import SolarCopyLinear from '~icons/solar/copy-linear'
-import SolarFullScreenLinear from '~icons/solar/full-screen-linear'
-import SolarStarsMinimalisticLinear from '~icons/solar/stars-minimalistic-linear'
 import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
 
 const props = defineProps<{
@@ -45,7 +40,7 @@ const emit = defineEmits<{
 }>()
 
 const isDesktop = useMediaQuery('(min-width: 768px)')
-const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
+const canHover = useCanHover()
 const app = useAppStore()
 const { activeCopiedRef, copyRef } = useCopyTag()
 
@@ -56,6 +51,7 @@ const tags = ref<string[]>([])
 const tagDraft = ref('')
 const saving = ref(false)
 const deleting = ref(false)
+const reEnriching = ref(false)
 const imgFailed = ref(false)
 const confirmDeleteOpen = ref(false)
 let loadedItemId: string | null = null
@@ -72,14 +68,21 @@ function onCloseAutoFocus(e: Event) {
   }
 }
 
+const effectiveTags = computed(() => {
+  const clean = tagDraft.value.trim().toLowerCase().replace(/^#/, '')
+  if (!clean || tags.value.includes(clean)) return tags.value
+  return [...tags.value, clean]
+})
+
+const effectiveTitle = computed(() => title.value.trim())
+
 const isDirty = computed(() => {
   if (!props.item) return false
   return (
-    title.value !== props.item.title ||
+    effectiveTitle.value !== props.item.title ||
     userNote.value !== props.item.user_note ||
     spaceId.value !== props.item.space_id ||
-    tags.value.join(',') !== (props.item.tags ?? []).join(',') ||
-    tagDraft.value.trim() !== ''
+    effectiveTags.value.join(',') !== (props.item.tags ?? []).join(',')
   )
 })
 
@@ -123,10 +126,11 @@ function removeTag(tag: string) {
 }
 
 async function saveChanges() {
-  if (!props.item) return
-  if (tagDraft.value.trim()) addTagFromDraft()
+  if (!props.item || saving.value || deleting.value) return
   if (!isDirty.value) return
   saving.value = true
+  const nextTitle = effectiveTitle.value
+  const nextTags = [...effectiveTags.value]
   try {
     const body: {
       title?: string
@@ -134,24 +138,24 @@ async function saveChanges() {
       space_id?: string
       tags?: string[]
     } = {}
-    const trimmedTitle = title.value.trim()
-    if (trimmedTitle !== props.item.title) body.title = trimmedTitle
+    if (nextTitle !== props.item.title) body.title = nextTitle
     if (userNote.value !== props.item.user_note) body.user_note = userNote.value
     if (spaceId.value !== props.item.space_id) body.space_id = spaceId.value
-    if (tags.value.join(',') !== (props.item.tags ?? []).join(',')) body.tags = tags.value
+    if (nextTags.join(',') !== (props.item.tags ?? []).join(',')) body.tags = nextTags
 
     const { data, error } = await api.PATCH('/api/v1/items/{id}', {
       params: { path: { id: props.item.id } },
       body,
     })
     if (error || !data) {
-      toast.error('Failed to save changes')
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to save changes')
       return
     }
     title.value = data.item.title
     userNote.value = data.item.user_note
     spaceId.value = data.item.space_id
     tags.value = [...(data.item.tags ?? [])]
+    tagDraft.value = ''
     emit('updated', data.item)
     toast.success('Saved', { duration: 1400 })
   } catch {
@@ -162,7 +166,7 @@ async function saveChanges() {
 }
 
 async function confirmDelete() {
-  if (!props.item || deleting.value) return
+  if (!props.item || deleting.value || saving.value) return
   deleting.value = true
   const id = props.item.id
   try {
@@ -171,13 +175,14 @@ async function confirmDelete() {
     })
     confirmDeleteOpen.value = false
     if (error) {
-      toast.error('Failed to delete item')
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to delete item')
       return
     }
     emit('deleted', id)
     emit('close')
     toast.success('Deleted')
   } catch {
+    confirmDeleteOpen.value = false
     toast.error('Network error while deleting')
   } finally {
     deleting.value = false
@@ -185,15 +190,22 @@ async function confirmDelete() {
 }
 
 async function triggerReEnrich() {
-  if (!props.item) return
-  const { error } = await api.POST('/api/v1/items/{id}/enrich', {
-    params: { path: { id: props.item.id } },
-  })
-  if (error) {
-    toast.error('Failed to queue AI enrichment')
-    return
+  if (!props.item || reEnriching.value) return
+  reEnriching.value = true
+  try {
+    const { error } = await api.POST('/api/v1/items/{id}/enrich', {
+      params: { path: { id: props.item.id } },
+    })
+    if (error) {
+      toast.error((error as { detail?: string } | null)?.detail || 'Failed to queue AI enrichment')
+      return
+    }
+    toast.success('Queued for Gemini AI tagging')
+  } catch {
+    toast.error('Network error queueing AI enrichment')
+  } finally {
+    reEnriching.value = false
   }
-  toast.success('Queued for Gemini AI tagging')
 }
 </script>
 
@@ -216,64 +228,15 @@ async function triggerReEnrich() {
         <DialogTitle class="sr-only">Item details</DialogTitle>
 
         <template v-if="item">
-          <div
-            class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-4 py-3"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <a
-                v-if="item.url"
-                :href="item.url"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="pressable sp-active-pill inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium"
-              >
-                <span>Open</span>
-                <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
-              </a>
-
-              <button
-                v-else-if="item.media_url"
-                type="button"
-                class="pressable sp-active-pill inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium"
-                @click="emit('zoom', item)"
-              >
-                <SolarFullScreenLinear aria-hidden="true" class="size-4" />
-                <span>Zoom</span>
-              </button>
-
-              <button
-                type="button"
-                :aria-label="`Copy reference tag ${item.ref_tag}`"
-                class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-2.5 font-mono text-[11.5px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-                @click="copyRef(item.ref_tag)"
-              >
-                <SolarCheckCircleBoldDuotone
-                  v-if="activeCopiedRef === item.ref_tag"
-                  aria-hidden="true"
-                  class="size-3.5 text-[var(--focus-ring)]"
-                />
-                <SolarCopyLinear v-else aria-hidden="true" class="size-3.5" />
-                <span>{{ item.ref_tag }}</span>
-              </button>
-            </div>
-
-            <div class="flex shrink-0 items-center gap-1">
-              <IconButton
-                v-if="item.url && item.media_url"
-                label="Zoom image"
-                size="sm"
-                @click="emit('zoom', item)"
-              >
-                <SolarFullScreenLinear aria-hidden="true" class="size-[18px]" />
-              </IconButton>
-              <IconButton label="Re-run AI tagging" size="sm" @click="triggerReEnrich">
-                <SolarStarsMinimalisticLinear aria-hidden="true" class="size-[18px]" />
-              </IconButton>
-              <IconButton label="Close inspector" shortcut="Esc" size="sm" @click="emit('close')">
-                <SolarCloseCircleLinear aria-hidden="true" class="size-[18px]" />
-              </IconButton>
-            </div>
-          </div>
+          <ItemInspectorActions
+            :item="item"
+            :copied="activeCopiedRef === item.ref_tag"
+            :re-enriching="reEnriching"
+            @copy-ref="copyRef(item.ref_tag)"
+            @zoom="emit('zoom', $event)"
+            @re-enrich="triggerReEnrich"
+            @close="emit('close')"
+          />
 
           <div class="flex-1 space-y-5 overflow-y-auto overscroll-contain p-4">
             <ItemInspectorForm
@@ -297,7 +260,8 @@ async function triggerReEnrich() {
           >
             <button
               type="button"
-              class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[var(--fg-muted)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)]"
+              :disabled="deleting || saving"
+              class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[var(--fg-muted)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)] disabled:opacity-50"
               @click="confirmDeleteOpen = true"
             >
               <SolarTrashBinMinimalisticLinear aria-hidden="true" class="size-4" />
@@ -307,7 +271,7 @@ async function triggerReEnrich() {
             <button
               v-if="isDirty"
               type="button"
-              :disabled="saving"
+              :disabled="saving || deleting"
               class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium disabled:opacity-50"
               @click="saveChanges"
             >
@@ -324,7 +288,9 @@ async function triggerReEnrich() {
     <DrawerPortal>
       <DrawerOverlay class="fixed inset-0 z-[var(--z-drawer)] bg-black/40" />
       <DrawerContent
+        tabindex="-1"
         class="sp-overlay fixed inset-x-0 bottom-0 z-[var(--z-drawer)] flex max-h-[88dvh] flex-col rounded-t-2xl pb-[env(safe-area-inset-bottom)] focus:outline-none"
+        @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
         @close-auto-focus="onCloseAutoFocus"
         @pointer-down-outside="preventWhenSubOverlay"
         @interact-outside="preventWhenSubOverlay"
@@ -334,63 +300,16 @@ async function triggerReEnrich() {
         <div class="mx-auto mt-3 mb-2 h-1 w-10 shrink-0 rounded-full bg-[var(--border-strong)]" />
 
         <template v-if="item">
-          <div
-            class="flex items-center justify-between gap-2 border-b border-[var(--border-hair)] px-3.5 pt-1 pb-3"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <a
-                v-if="item.url"
-                :href="item.url"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="pressable sp-active-pill inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13.5px] font-medium"
-              >
-                <span>Open</span>
-                <SolarArrowRightUpLinear aria-hidden="true" class="size-4" />
-              </a>
-
-              <button
-                v-else-if="item.media_url"
-                type="button"
-                class="pressable sp-active-pill inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13.5px] font-medium"
-                @click="emit('zoom', item)"
-              >
-                <SolarFullScreenLinear aria-hidden="true" class="size-4" />
-                <span>Zoom</span>
-              </button>
-
-              <button
-                type="button"
-                :aria-label="`Copy reference tag ${item.ref_tag}`"
-                class="pressable flex h-9 min-w-0 items-center gap-1.5 rounded-xl bg-[var(--bg-subtle)] px-2 font-mono text-[11.5px] text-[var(--fg-secondary)]"
-                @click="copyRef(item.ref_tag)"
-              >
-                <SolarCheckCircleBoldDuotone
-                  v-if="activeCopiedRef === item.ref_tag"
-                  aria-hidden="true"
-                  class="size-3.5 shrink-0 text-[var(--focus-ring)]"
-                />
-                <SolarCopyLinear v-else aria-hidden="true" class="size-3.5 shrink-0" />
-                <span class="truncate">{{ item.ref_tag }}</span>
-              </button>
-            </div>
-
-            <div class="flex shrink-0 items-center gap-0.5">
-              <IconButton
-                v-if="item.url && item.media_url"
-                label="Zoom image"
-                @click="emit('zoom', item)"
-              >
-                <SolarFullScreenLinear aria-hidden="true" class="size-[18px]" />
-              </IconButton>
-              <IconButton label="Re-run AI tagging" @click="triggerReEnrich">
-                <SolarStarsMinimalisticLinear aria-hidden="true" class="size-[18px]" />
-              </IconButton>
-              <IconButton label="Close" @click="emit('close')">
-                <SolarCloseCircleLinear aria-hidden="true" class="size-[18px]" />
-              </IconButton>
-            </div>
-          </div>
+          <ItemInspectorActions
+            :item="item"
+            :copied="activeCopiedRef === item.ref_tag"
+            :re-enriching="reEnriching"
+            mobile
+            @copy-ref="copyRef(item.ref_tag)"
+            @zoom="emit('zoom', $event)"
+            @re-enrich="triggerReEnrich"
+            @close="emit('close')"
+          />
 
           <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pt-4 pb-6">
             <ItemInspectorForm
@@ -412,7 +331,7 @@ async function triggerReEnrich() {
             <button
               v-if="isDirty"
               type="button"
-              :disabled="saving"
+              :disabled="saving || deleting"
               class="pressable sp-active-pill h-11 w-full rounded-xl text-[14px] font-medium disabled:opacity-50"
               @click="saveChanges"
             >
@@ -422,7 +341,8 @@ async function triggerReEnrich() {
             <div class="border-t border-[var(--border-hair)] pt-4">
               <button
                 type="button"
-                class="pressable flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[var(--bg-subtle)] text-[13.5px] font-medium text-[var(--danger)]"
+                :disabled="deleting || saving"
+                class="pressable flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[var(--bg-subtle)] text-[13.5px] font-medium text-[var(--danger)] disabled:opacity-50"
                 @click="confirmDeleteOpen = true"
               >
                 <SolarTrashBinMinimalisticLinear aria-hidden="true" class="size-4" />
@@ -460,7 +380,7 @@ async function triggerReEnrich() {
           <AlertDialogAction
             :disabled="deleting"
             class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white disabled:opacity-50"
-            @click="confirmDelete"
+            @click.prevent="confirmDelete"
           >
             {{ deleting ? 'Deleting…' : 'Delete' }}
           </AlertDialogAction>

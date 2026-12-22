@@ -1,5 +1,5 @@
 import { usePreferredDark } from '@vueuse/core'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, effectScope, ref, watchEffect } from 'vue'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 
@@ -16,7 +16,7 @@ function readStored(): ThemePreference {
 }
 
 const preference = ref<ThemePreference>(readStored())
-let storageListenerBound = false
+const themeScope = effectScope(true)
 
 function syncMeta(pref: ThemePreference, resolved: 'light' | 'dark') {
   const colorSchemeMeta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
@@ -35,30 +35,37 @@ function syncMeta(pref: ThemePreference, resolved: 'light' | 'dark') {
   })
 }
 
-export function useTheme() {
-  const prefersDark = usePreferredDark()
+let initialized = false
+let prefersDarkRef = ref(false)
+let resolvedThemeRef = computed<'light' | 'dark'>(() =>
+  preference.value === 'system' ? (prefersDarkRef.value ? 'dark' : 'light') : preference.value,
+)
 
-  const resolvedTheme = computed<'light' | 'dark'>(() => {
-    if (preference.value === 'system') {
-      return prefersDark.value ? 'dark' : 'light'
-    }
-    return preference.value
+function ensureInitialized() {
+  if (initialized) return
+  initialized = true
+  themeScope.run(() => {
+    prefersDarkRef = usePreferredDark()
+    resolvedThemeRef = computed<'light' | 'dark'>(() =>
+      preference.value === 'system' ? (prefersDarkRef.value ? 'dark' : 'light') : preference.value,
+    )
+    watchEffect(() => {
+      if (typeof document !== 'undefined') {
+        syncMeta(preference.value, resolvedThemeRef.value)
+      }
+    })
   })
-
-  if (typeof window !== 'undefined' && !storageListenerBound) {
-    storageListenerBound = true
+  if (typeof window !== 'undefined') {
     window.addEventListener('storage', (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY) {
+      if (e.key === STORAGE_KEY || e.key === null) {
         preference.value = readStored()
       }
     })
   }
+}
 
-  watchEffect(() => {
-    if (typeof document !== 'undefined') {
-      syncMeta(preference.value, resolvedTheme.value)
-    }
-  })
+export function useTheme() {
+  ensureInitialized()
 
   function setTheme(next: ThemePreference) {
     preference.value = next
@@ -73,16 +80,16 @@ export function useTheme() {
     }
   }
 
-  // Modern Web Guidance 2-state chrome toggle: flips rendered scheme; reverts to system when matching OS
+  // 2-state chrome toggle: flips rendered scheme; reverts to system when matching OS
   function toggleTheme() {
-    const target = resolvedTheme.value === 'dark' ? 'light' : 'dark'
-    const osScheme = prefersDark.value ? 'dark' : 'light'
+    const target = resolvedThemeRef.value === 'dark' ? 'light' : 'dark'
+    const osScheme = prefersDarkRef.value ? 'dark' : 'light'
     setTheme(target === osScheme ? 'system' : target)
   }
 
   return {
     preference,
-    resolvedTheme,
+    resolvedTheme: resolvedThemeRef,
     setTheme,
     toggleTheme,
   }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Item } from '@shared-pool/api-client'
+import { reactive } from 'vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import { resolveMediaUrl } from '@/lib/api'
@@ -17,13 +18,15 @@ const emit = defineEmits<{
   placeItem: [item: Item, idx: number]
   placeAll: []
 }>()
+
+const failedIds = reactive<Record<string, boolean>>({})
 </script>
 
 <template>
   <aside
     v-if="items.length > 0"
     aria-label="Unplaced references"
-    class="fixed top-20 right-4 z-[var(--z-chrome)] sm:right-6"
+    class="fixed top-[calc(max(12px,env(safe-area-inset-top))+56px)] right-[max(12px,env(safe-area-inset-right))] z-[var(--z-chrome)] sm:right-6"
   >
     <div v-if="!open" class="sp-pill rounded-full p-1">
       <button
@@ -77,10 +80,11 @@ const emit = defineEmits<{
           @click="emit('placeItem', it, idx)"
         >
           <img
-            v-if="it.thumb_url"
-            :src="resolveMediaUrl(it.thumb_url)"
+            v-if="(it.thumb_url || it.media_url) && !failedIds[it.id]"
+            :src="resolveMediaUrl(it.thumb_url || it.media_url)"
             alt=""
             class="size-10 shrink-0 rounded-lg object-cover"
+            @error="failedIds[it.id] = true"
           />
           <div
             v-else

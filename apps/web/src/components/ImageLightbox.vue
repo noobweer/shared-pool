@@ -4,11 +4,19 @@ import { useEventListener } from '@vueuse/core'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { computed, ref, watch } from 'vue'
 import IconButton from '@/components/ui/IconButton.vue'
+import {
+  pinchDistance,
+  safeReleasePointerCapture,
+  safeSetPointerCapture,
+} from '@/composables/usePinchZoom'
 import { resolveMediaUrl } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarMagniferZoomInLinear from '~icons/solar/magnifer-zoom-in-linear'
 import SolarMagniferZoomOutLinear from '~icons/solar/magnifer-zoom-out-linear'
 import SolarRestartLinear from '~icons/solar/restart-linear'
+
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 4
 
 const props = defineProps<{
   item: Item | null
@@ -51,15 +59,24 @@ watch(
 )
 
 function clampZoom(v: number) {
-  return Math.min(Math.max(v, 0.5), 4)
+  return Math.min(Math.max(v, MIN_ZOOM), MAX_ZOOM)
+}
+
+function clampPan(x: number, y: number, z: number) {
+  if (z <= 1) return { x: 0, y: 0 }
+  const maxX = Math.max(0, (window.innerWidth * (z - 1)) / 2)
+  const maxY = Math.max(0, (window.innerHeight * (z - 1)) / 2)
+  return {
+    x: Math.min(Math.max(x, -maxX), maxX),
+    y: Math.min(Math.max(y, -maxY), maxY),
+  }
 }
 
 function zoomBy(delta: number) {
   zoom.value = clampZoom(Number((zoom.value + delta).toFixed(2)))
-  if (zoom.value <= 1) {
-    panX.value = 0
-    panY.value = 0
-  }
+  const clamped = clampPan(panX.value, panY.value, zoom.value)
+  panX.value = clamped.x
+  panY.value = clamped.y
 }
 
 function resetView() {
@@ -88,18 +105,18 @@ function onPointerDown(e: PointerEvent) {
       dragging.value = false
       activePointerId = null
       const pts = Array.from(touchPoints.values())
-      pinchPrevDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y)
+      pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
       return
     }
   }
-  if (zoom.value <= 1 || activePointerId !== null) return
+  if (e.button !== 0 || zoom.value <= 1 || activePointerId !== null) return
   activePointerId = e.pointerId
   dragging.value = true
   startX = e.clientX
   startY = e.clientY
   originX = panX.value
   originY = panY.value
-  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  safeSetPointerCapture(e.currentTarget as HTMLElement, e.pointerId)
 }
 
 function onPointerMove(e: PointerEvent) {
@@ -107,21 +124,25 @@ function onPointerMove(e: PointerEvent) {
     touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (touchPoints.size === 2) {
       const pts = Array.from(touchPoints.values())
-      const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y)
+      const dist = pinchDistance(pts[0]!, pts[1]!)
       if (pinchPrevDist > 10 && dist > 10) {
         zoom.value = clampZoom(Number((zoom.value * (dist / pinchPrevDist)).toFixed(3)))
-        if (zoom.value <= 1) {
-          panX.value = 0
-          panY.value = 0
-        }
+        const clamped = clampPan(panX.value, panY.value, zoom.value)
+        panX.value = clamped.x
+        panY.value = clamped.y
       }
       pinchPrevDist = dist
       return
     }
   }
   if (!dragging.value || e.pointerId !== activePointerId) return
-  panX.value = originX + (e.clientX - startX)
-  panY.value = originY + (e.clientY - startY)
+  const clamped = clampPan(
+    originX + (e.clientX - startX),
+    originY + (e.clientY - startY),
+    zoom.value,
+  )
+  panX.value = clamped.x
+  panY.value = clamped.y
 }
 
 function endPointer(e: PointerEvent) {
@@ -130,15 +151,21 @@ function endPointer(e: PointerEvent) {
     if (touchPoints.size < 2) {
       pinchPrevDist = 0
     }
+    if (touchPoints.size === 1 && zoom.value > 1) {
+      const [remId, remPt] = Array.from(touchPoints.entries())[0]!
+      activePointerId = remId
+      dragging.value = true
+      startX = remPt.x
+      startY = remPt.y
+      originX = panX.value
+      originY = panY.value
+      return
+    }
   }
   if (e.pointerId !== activePointerId) return
   dragging.value = false
   activePointerId = null
-  try {
-    ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
-  } catch {
-    // ignore
-  }
+  safeReleasePointerCapture(e.currentTarget as HTMLElement, e.pointerId)
 }
 
 useEventListener(
@@ -152,6 +179,7 @@ useEventListener(
       emit('close')
       return
     }
+    if (e.ctrlKey || e.metaKey || e.altKey) return
     if (e.key === '+' || e.key === '=') zoomBy(0.25)
     if (e.key === '-') zoomBy(-0.25)
     if (e.key === '0') resetView()
@@ -183,16 +211,34 @@ useEventListener(
         <div
           class="sp-pill pointer-events-auto fixed bottom-[max(20px,env(safe-area-inset-bottom))] left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full px-2 py-1"
         >
-          <IconButton label="Zoom out" shortcut="-" size="sm" @click="zoomBy(-0.25)">
+          <IconButton
+            label="Zoom out"
+            shortcut="-"
+            size="sm"
+            :disabled="zoom <= MIN_ZOOM"
+            @click="zoomBy(-0.25)"
+          >
             <SolarMagniferZoomOutLinear aria-hidden="true" class="size-4" />
           </IconButton>
           <span class="min-w-[44px] text-center font-mono text-[11px] tabular-nums">
             {{ Math.round(zoom * 100) }}%
           </span>
-          <IconButton label="Zoom in" shortcut="+" size="sm" @click="zoomBy(0.25)">
+          <IconButton
+            label="Zoom in"
+            shortcut="+"
+            size="sm"
+            :disabled="zoom >= MAX_ZOOM"
+            @click="zoomBy(0.25)"
+          >
             <SolarMagniferZoomInLinear aria-hidden="true" class="size-4" />
           </IconButton>
-          <IconButton label="Reset zoom" shortcut="0" size="sm" @click="resetView">
+          <IconButton
+            label="Reset zoom"
+            shortcut="0"
+            size="sm"
+            :disabled="zoom === 1 && panX === 0 && panY === 0"
+            @click="resetView"
+          >
             <SolarRestartLinear aria-hidden="true" class="size-4" />
           </IconButton>
         </div>
@@ -211,7 +257,7 @@ useEventListener(
           </IconButton>
         </div>
 
-        <div v-if="item" class="sp-lightbox-stage flex items-center justify-center">
+        <div v-if="item" class="flex items-center justify-center">
           <img
             :src="resolveMediaUrl(item.media_url || item.thumb_url)"
             :alt="item.title"
@@ -227,6 +273,7 @@ useEventListener(
             @pointermove="onPointerMove"
             @pointerup="endPointer"
             @pointercancel="endPointer"
+            @lostpointercapture="endPointer"
           />
         </div>
       </DialogContent>

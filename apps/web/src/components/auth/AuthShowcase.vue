@@ -161,6 +161,9 @@ function onCardPointerUp(e: PointerEvent, idx: number) {
   } catch {
     // ignore
   }
+  if (e.type === 'pointercancel') {
+    didDrag = false
+  }
   draggingIdx.value = null
 }
 
@@ -452,14 +455,6 @@ const showReset = computed(() => activeTab.value === 'canvas' && hasMovedCanvas.
 
 .sp-morph-dragging {
   transition: box-shadow 140ms ease !important;
-}
-
-.sp-stage-layer {
-  @media (prefers-reduced-motion: no-preference) {
-    transition:
-      opacity 260ms var(--ease-out),
-      transform 320ms var(--ease-out);
-  }
 }
 
 .sp-art-wrap {
