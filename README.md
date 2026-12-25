@@ -12,9 +12,9 @@ Self-hosted personal visual reference vault with Spaces, dual **Library ↔ Infi
 | --- | --- |
 | ![Infinite Canvas](docs/screenshots/canvas-dark.png) | ![Item Inspector and Similar References](docs/screenshots/inspector-similar-dark.png) |
 
-| Command Palette (`K` / `/`) & Hybrid Search (`Auto` / `Text` / `Semantic`) |
-| --- |
-| ![Command Palette](docs/screenshots/command-palette-dark.png) |
+| Command Palette (`K` / `/`) & Hybrid Search (`Auto` / `Text` / `Semantic`) | Multi-Tag Search & Filtering |
+| --- | --- |
+| ![Command Palette](docs/screenshots/command-palette-dark.png) | ![Multi-Tag Filter](docs/screenshots/tags-filter-dark.png) |
 
 ## Features
 
