@@ -78,16 +78,38 @@ const matchingSpaces = computed(() => {
   return props.spaces.filter((sp) => sp.name.toLowerCase().includes(q))
 })
 
-const totalNavCount = computed(() => results.value.length + matchingSpaces.value.length)
+const quickActions = [
+  { id: 'add-item', label: 'Add new link or image', shortcut: 'N' },
+  { id: 'toggle-theme', label: 'Toggle dark / light theme', shortcut: undefined },
+] as const
+
+const totalNavCount = computed(
+  () => results.value.length + matchingSpaces.value.length + quickActions.length,
+)
 
 const activeOptionId = computed(() => {
   if (activeIndex.value < results.value.length) {
     const active = results.value[activeIndex.value]
     return active ? `cmd-item-${active.id}` : undefined
   }
-  const sp = matchingSpaces.value[activeIndex.value - results.value.length]
-  return sp ? `cmd-space-${sp.id}` : undefined
+  const spaceOffset = activeIndex.value - results.value.length
+  if (spaceOffset < matchingSpaces.value.length) {
+    const sp = matchingSpaces.value[spaceOffset]
+    return sp ? `cmd-space-${sp.id}` : undefined
+  }
+  const action = quickActions[spaceOffset - matchingSpaces.value.length]
+  return action ? `cmd-action-${action.id}` : undefined
 })
+
+const showSemanticFallbackHint = computed(
+  () =>
+    searchMode.value === 'semantic' &&
+    effectiveSearchMode.value === 'lexical' &&
+    query.value.trim() !== '' &&
+    !loading.value &&
+    hasFetched.value &&
+    !searchError.value,
+)
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -199,12 +221,30 @@ function pickSpace(id: string) {
   emit('update:open', false)
 }
 
+function runQuickAction(id: (typeof quickActions)[number]['id']) {
+  if (id === 'add-item') {
+    emit('update:open', false)
+    app.openQuickAdd()
+  } else {
+    toggleTheme()
+    emit('update:open', false)
+  }
+}
+
 function scrollActiveIntoView() {
-  const key =
-    activeIndex.value < results.value.length
-      ? `item:${results.value[activeIndex.value]?.id ?? ''}`
-      : `space:${matchingSpaces.value[activeIndex.value - results.value.length]?.id ?? ''}`
-  if (key.endsWith(':')) return
+  let key = ''
+  if (activeIndex.value < results.value.length) {
+    key = `item:${results.value[activeIndex.value]?.id ?? ''}`
+  } else {
+    const spaceOffset = activeIndex.value - results.value.length
+    if (spaceOffset < matchingSpaces.value.length) {
+      key = `space:${matchingSpaces.value[spaceOffset]?.id ?? ''}`
+    } else {
+      const action = quickActions[spaceOffset - matchingSpaces.value.length]
+      key = action ? `action:${action.id}` : ''
+    }
+  }
+  if (!key || key.endsWith(':')) return
   nextTick(() => rowElMap.get(key)?.scrollIntoView({ block: 'nearest' }))
 }
 
@@ -225,12 +265,21 @@ function onInputKeydown(e: KeyboardEvent) {
         e.preventDefault()
         pickItem(picked)
       }
-    } else {
-      const sp = matchingSpaces.value[activeIndex.value - results.value.length]
+      return
+    }
+    const spaceOffset = activeIndex.value - results.value.length
+    if (spaceOffset < matchingSpaces.value.length) {
+      const sp = matchingSpaces.value[spaceOffset]
       if (sp) {
         e.preventDefault()
         pickSpace(sp.id)
       }
+      return
+    }
+    const action = quickActions[spaceOffset - matchingSpaces.value.length]
+    if (action) {
+      e.preventDefault()
+      runQuickAction(action.id)
     }
   }
 }
@@ -288,6 +337,13 @@ function onInputKeydown(e: KeyboardEvent) {
           :aria-busy="loading"
           class="max-h-[60dvh] overflow-y-auto p-1.5"
         >
+          <div
+            v-if="showSemanticFallbackHint"
+            class="mb-1.5 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--fg-secondary)]"
+          >
+            Semantic unavailable — showing lexical results
+          </div>
+
           <!-- Matching items -->
           <div v-if="results.length > 0" class="mb-2">
             <div
@@ -311,7 +367,7 @@ function onInputKeydown(e: KeyboardEvent) {
               :ref="(el) => setRowRef(`item:${item.id}`, el)"
               role="option"
               :aria-selected="idx === activeIndex"
-              class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1 transition-colors"
+              class="group flex items-center justify-between gap-2 rounded-xl px-1.5 py-1"
               :class="idx === activeIndex ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'"
               @mouseenter="activeIndex = idx"
             >
@@ -371,7 +427,7 @@ function onInputKeydown(e: KeyboardEvent) {
 
           <div
             v-else-if="!loading && hasFetched && query.trim() && matchingSpaces.length === 0"
-            class="px-3 py-6 text-center text-[12px] text-[var(--fg-muted)]"
+            class="break-words [overflow-wrap:anywhere] px-3 py-6 text-center text-[12px] text-[var(--fg-muted)]"
           >
             No references match "{{ query }}"
           </div>
@@ -412,31 +468,32 @@ function onInputKeydown(e: KeyboardEvent) {
           <div class="mt-1.5 border-t border-[var(--border-hair)] pt-1.5">
             <div class="px-2 py-1 text-[11px] font-medium text-[var(--fg-muted)]">Actions</div>
             <button
+              v-for="(action, aIdx) in quickActions"
+              :id="`cmd-action-${action.id}`"
+              :key="action.id"
+              :ref="(el) => setRowRef(`action:${action.id}`, el)"
+              role="option"
+              :aria-selected="activeIndex === results.length + matchingSpaces.length + aIdx"
               type="button"
-              class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-              @click="
-                emit('update:open', false);
-                app.openQuickAdd()
+              class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
+              :class="
+                activeIndex === results.length + matchingSpaces.length + aIdx
+                  ? 'bg-[var(--bg-hover)] text-[var(--fg-primary)]'
+                  : 'text-[var(--fg-secondary)]'
               "
+              @mouseenter="activeIndex = results.length + matchingSpaces.length + aIdx"
+              @click="runQuickAction(action.id)"
             >
               <span class="flex items-center gap-2">
-                <SolarAddCircleLinear aria-hidden="true" class="size-4" />
-                <span>Add new link or image</span>
+                <SolarAddCircleLinear
+                  v-if="action.id === 'add-item'"
+                  aria-hidden="true"
+                  class="size-4"
+                />
+                <SolarMoonLinear v-else aria-hidden="true" class="size-4" />
+                <span>{{ action.label }}</span>
               </span>
-              <kbd class="sp-kbd">N</kbd>
-            </button>
-            <button
-              type="button"
-              class="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]"
-              @click="
-                toggleTheme();
-                emit('update:open', false)
-              "
-            >
-              <span class="flex items-center gap-2">
-                <SolarMoonLinear aria-hidden="true" class="size-4" />
-                <span>Toggle dark / light theme</span>
-              </span>
+              <kbd v-if="action.shortcut" class="sp-kbd">{{ action.shortcut }}</kbd>
             </button>
           </div>
         </div>

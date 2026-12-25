@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Item, Space } from '@shared-pool/api-client'
-import { computed } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
 import SpaceSelect from '@/components/ui/SpaceSelect.vue'
 import { resolveMediaUrl, safeHttpUrl } from '@/lib/api'
@@ -24,11 +24,19 @@ const emit = defineEmits<{
   imgError: []
   addTag: []
   removeTag: [tag: string]
+  selectTag: [tag: string]
 }>()
 
 const prefix = props.mobile ? 'mobile-inspector' : 'inspector'
+const tagInputEl = ref<HTMLInputElement | null>(null)
 
 const safeItemUrl = computed(() => safeHttpUrl(props.item.url))
+const isTitleEmpty = computed(() => title.value.trim() === '')
+
+function removeTagAndFocus(tag: string) {
+  emit('removeTag', tag)
+  nextTick(() => tagInputEl.value?.focus())
+}
 
 function onTagKeydown(e: KeyboardEvent) {
   if (e.isComposing) return
@@ -36,8 +44,18 @@ function onTagKeydown(e: KeyboardEvent) {
   emit('addTag')
 }
 
+function onTagPaste(e: ClipboardEvent) {
+  const pasted = e.clipboardData?.getData('text/plain') ?? ''
+  if (!pasted.includes(',')) return
+  e.preventDefault()
+  tagDraft.value = tagDraft.value ? `${tagDraft.value},${pasted}` : pasted
+  emit('addTag')
+}
+
+const hasKnownAspect = computed(() => props.item.media_width > 0 && props.item.media_height > 0)
+
 const imageAspectStyle = computed(() => {
-  if (props.item.media_width > 0 && props.item.media_height > 0) {
+  if (hasKnownAspect.value) {
     return { aspectRatio: `${props.item.media_width} / ${props.item.media_height}` }
   }
   return undefined
@@ -45,13 +63,18 @@ const imageAspectStyle = computed(() => {
 </script>
 
 <template>
-  <!-- Uncropped preview image (shrink-wrapped so no gray letterbox bars appear at any aspect ratio) -->
-  <div v-if="(item.media_url || item.thumb_url) && !imgFailed" class="flex justify-center">
+  <!-- Uncropped preview image with reserved aspect box to avoid collapse/shift on load or 404 -->
+  <div v-if="item.media_url || item.thumb_url" class="flex justify-center">
     <button
+      v-if="!imgFailed"
       type="button"
       :aria-label="mobile ? 'Zoom preview' : 'Open full-screen zoom viewer'"
       class="block max-w-full overflow-hidden rounded-xl border border-[var(--border-hair)] bg-[var(--bg-subtle)]/35 focus-visible:outline-offset-2"
-      :class="mobile ? '' : 'cursor-zoom-in'"
+      :class="[
+        mobile ? 'max-h-72' : 'max-h-80 cursor-zoom-in',
+        !hasKnownAspect && 'w-full aspect-[4/3]',
+      ]"
+      :style="imageAspectStyle"
       @click="emit('zoom', item)"
     >
       <img
@@ -59,13 +82,20 @@ const imageAspectStyle = computed(() => {
         :alt="item.title || 'Saved preview'"
         :width="item.media_width || undefined"
         :height="item.media_height || undefined"
-        :style="imageAspectStyle"
         draggable="false"
-        class="block h-auto w-auto max-w-full select-none"
+        class="block h-full w-full select-none object-contain"
         :class="mobile ? 'max-h-72' : 'max-h-80'"
         @error="emit('imgError')"
       />
     </button>
+    <div
+      v-else
+      class="flex w-full items-center justify-center rounded-xl border border-[var(--border-hair)] bg-[var(--bg-subtle)] text-[var(--fg-muted)]"
+      :class="[!hasKnownAspect && 'aspect-[4/3]', mobile ? 'max-h-72' : 'max-h-80']"
+      :style="imageAspectStyle"
+    >
+      <KindIcon :name="item.kind" size="size-7 opacity-55" />
+    </div>
   </div>
 
   <div>
@@ -79,9 +109,22 @@ const imageAspectStyle = computed(() => {
       :id="`${prefix}-title`"
       v-model="title"
       type="text"
+      :aria-invalid="isTitleEmpty || undefined"
+      :aria-describedby="isTitleEmpty ? `${prefix}-title-error` : undefined"
       class="sp-field w-full rounded-xl font-medium"
-      :class="mobile ? 'h-11 px-3.5 text-[15px]' : 'h-10 px-3 text-[14px]'"
+      :class="[
+        mobile ? 'h-11 px-3.5 text-[15px]' : 'h-10 px-3 text-[14px]',
+        isTitleEmpty && 'ring-1 ring-[var(--danger)]',
+      ]"
     />
+    <p
+      v-if="isTitleEmpty"
+      :id="`${prefix}-title-error`"
+      role="alert"
+      class="mt-1 text-[12px] text-[var(--danger)]"
+    >
+      Title is required
+    </p>
   </div>
 
   <!-- Desktop: aligned 2-col Space Select & Source readout; Mobile: full-width Space Select -->
@@ -142,24 +185,32 @@ const imageAspectStyle = computed(() => {
     >
       Tags
     </label>
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex min-w-0 flex-wrap items-center gap-2">
       <span
         v-for="tag in tags"
         :key="tag"
-        class="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--bg-subtle)] pr-1 pl-3 text-[13px] font-medium text-[var(--fg-primary)]"
+        class="inline-flex h-8 max-w-full min-w-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] pr-1 pl-3 text-[13px] font-medium text-[var(--fg-primary)]"
       >
-        <span>#{{ tag }}</span>
+        <button
+          type="button"
+          class="min-w-0 cursor-pointer truncate text-left hover:text-[var(--focus-ring)] hover:underline"
+          :title="`Filter by #${tag}`"
+          @click="emit('selectTag', tag)"
+        >
+          #{{ tag }}
+        </button>
         <button
           type="button"
           :aria-label="`Remove tag ${tag}`"
-          class="pressable flex size-6 cursor-pointer items-center justify-center rounded-full text-[var(--fg-muted)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)]"
-          @click="emit('removeTag', tag)"
+          class="pressable flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--fg-muted)] hover:bg-[var(--danger-tint)] hover:text-[var(--danger)]"
+          @click="removeTagAndFocus(tag)"
         >
           <SolarCloseCircleLinear aria-hidden="true" class="size-4" />
         </button>
       </span>
       <input
         :id="`${prefix}-tag-input`"
+        ref="tagInputEl"
         v-model="tagDraft"
         type="text"
         placeholder="+ add tag"
@@ -167,6 +218,7 @@ const imageAspectStyle = computed(() => {
         :class="mobile ? 'text-[14px]' : 'text-[13px]'"
         @keydown.enter="onTagKeydown"
         @keydown.,.prevent="emit('addTag')"
+        @paste="onTagPaste"
         @blur="emit('addTag')"
       />
     </div>
@@ -174,7 +226,7 @@ const imageAspectStyle = computed(() => {
 
   <div
     v-if="item.ai_summary && item.kind !== 'youtube'"
-    class="rounded-xl bg-[var(--bg-subtle)] p-3 text-[13px] leading-relaxed text-[var(--fg-secondary)] text-pretty"
+    class="break-words [overflow-wrap:anywhere] rounded-xl bg-[var(--bg-subtle)] p-3 text-[13px] leading-relaxed text-[var(--fg-secondary)] text-pretty"
   >
     {{ item.ai_summary }}
   </div>

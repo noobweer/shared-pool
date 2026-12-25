@@ -25,9 +25,11 @@ interface UseCanvasCameraOptions {
   onCancelActiveDrag: () => void
 }
 
-function isEditable(el: EventTarget | null): boolean {
+function isInteractiveOrEditable(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false
-  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+  return Boolean(
+    el.closest('button, a, input, textarea, select, summary, [contenteditable], [role="button"]'),
+  )
 }
 
 export function useCanvasCamera(opts: UseCanvasCameraOptions) {
@@ -114,6 +116,13 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
     zoomAtScreenPoint(zoom.value * factor, rect.left + rect.width / 2, rect.top + rect.height / 2)
   }
 
+  function resetZoom() {
+    const el = opts.viewportRef.value
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    zoomAtScreenPoint(1, rect.left + rect.width / 2, rect.top + rect.height / 2)
+  }
+
   function fitAll(persist = true) {
     const el = opts.viewportRef.value
     if (!el) return
@@ -175,7 +184,9 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
         }
         isPanning.value = false
         const pts = Array.from(touchPoints.values())
-        pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+        if (pts.length === 2 && pts[0] && pts[1]) {
+          pinchPrevDist = pinchDistance(pts[0], pts[1])
+        }
         return
       }
       if (touchPoints.size > 2) {
@@ -204,12 +215,14 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
       touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (touchPoints.size === 2) {
         const pts = Array.from(touchPoints.values())
-        const dist = pinchDistance(pts[0]!, pts[1]!)
-        if (pinchPrevDist > 10 && dist > 10) {
-          const mid = pinchMidpoint(pts[0]!, pts[1]!)
-          zoomAtScreenPoint(zoom.value * (dist / pinchPrevDist), mid.x, mid.y)
+        if (pts.length === 2 && pts[0] && pts[1]) {
+          const dist = pinchDistance(pts[0], pts[1])
+          if (pinchPrevDist > 10 && dist > 10) {
+            const mid = pinchMidpoint(pts[0], pts[1])
+            zoomAtScreenPoint(zoom.value * (dist / pinchPrevDist), mid.x, mid.y)
+          }
+          pinchPrevDist = dist
         }
-        pinchPrevDist = dist
         return
       }
     }
@@ -224,21 +237,24 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
       touchPoints.delete(e.pointerId)
       if (touchPoints.size === 2) {
         const pts = Array.from(touchPoints.values())
-        pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+        pinchPrevDist = pts.length === 2 && pts[0] && pts[1] ? pinchDistance(pts[0], pts[1]) : 0
         return
       }
       if (touchPoints.size < 2) {
         pinchPrevDist = 0
       }
       if (touchPoints.size === 1) {
-        const [remId, remPt] = Array.from(touchPoints.entries())[0]!
-        activePanPointerId = remId
-        isPanning.value = true
-        panStartX = remPt.x
-        panStartY = remPt.y
-        panOrigX = camX.value
-        panOrigY = camY.value
-        safeSetPointerCapture(opts.viewportRef.value, remId)
+        const remaining = Array.from(touchPoints.entries())[0]
+        if (remaining) {
+          const [remId, remPt] = remaining
+          activePanPointerId = remId
+          isPanning.value = true
+          panStartX = remPt.x
+          panStartY = remPt.y
+          panOrigX = camX.value
+          panOrigY = camY.value
+          safeSetPointerCapture(opts.viewportRef.value, remId)
+        }
         return
       }
     }
@@ -249,8 +265,20 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
     scheduleSaveCamera()
   }
 
+  function onViewportLostPointerCapture(e: PointerEvent) {
+    if (!isPanning.value || e.pointerId !== activePanPointerId) return
+    isPanning.value = false
+    activePanPointerId = null
+    scheduleSaveCamera()
+  }
+
   useEventListener(window, 'keydown', (e: KeyboardEvent) => {
-    if (e.code === 'Space' && !isEditable(e.target) && !opts.hasOpenOverlay()) {
+    if (
+      e.code === 'Space' &&
+      !e.defaultPrevented &&
+      !isInteractiveOrEditable(e.target) &&
+      !opts.hasOpenOverlay()
+    ) {
       e.preventDefault()
       spaceHeld.value = true
     }
@@ -277,12 +305,14 @@ export function useCanvasCamera(opts: UseCanvasCameraOptions) {
     touchPoints,
     zoomAtScreenPoint,
     zoomByCenter,
+    resetZoom,
     fitAll,
     panToWorldPoint,
     onWheel,
     onViewportPointerDown,
     onViewportPointerMove,
     onViewportPointerEnd,
+    onViewportLostPointerCapture,
     scheduleSaveCamera,
     resetInteractions,
   }

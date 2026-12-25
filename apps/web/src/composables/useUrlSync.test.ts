@@ -93,7 +93,7 @@ describe('useUrlSync', () => {
 
   it('applies initial URL params once, preserves ?invite=, and opens ?item= deep link', async () => {
     const win = createMockWindow(
-      '/?space=desk22&view=canvas&kind=image&tag=ui&q=grid&item=pool:abc123&invite=INV99',
+      '/?space=desk22&view=canvas&kind=image&tag=ui&tag=go&q=grid&item=pool:abc123&invite=INV99',
     )
     vi.stubGlobal('window', win)
 
@@ -102,7 +102,7 @@ describe('useUrlSync', () => {
       activeSpaceId: 'all',
       viewMode: 'list' as 'list' | 'canvas',
       activeKind: 'all' as 'all' | 'image',
-      activeTag: null as string | null,
+      activeTags: [] as string[],
       searchQuery: '',
       selectSpace(id: string) {
         this.activeSpaceId = id
@@ -130,7 +130,7 @@ describe('useUrlSync', () => {
     expect(store.activeSpaceId).toBe('sp-uuid-2')
     expect(store.viewMode).toBe('canvas')
     expect(store.activeKind).toBe('image')
-    expect(store.activeTag).toBe('ui')
+    expect(store.activeTags).toEqual(['ui', 'go'])
     expect(store.searchQuery).toBe('grid')
     expect(opened).toEqual(['abc123'])
     expect(win.pushCalls).toEqual([])
@@ -147,7 +147,7 @@ describe('useUrlSync', () => {
       activeSpaceId: 'all',
       viewMode: 'list' as 'list' | 'canvas',
       activeKind: 'all' as 'all' | 'youtube',
-      activeTag: null as string | null,
+      activeTags: [] as string[],
       searchQuery: '',
       selectSpace(id: string) {
         this.activeSpaceId = id
@@ -169,22 +169,22 @@ describe('useUrlSync', () => {
     await nextTick()
 
     store.selectSpace('sp-uuid-2')
-    store.setViewMode('canvas')
+    store.setViewMode('list')
     await nextTick()
     expect(win.pushCalls.length).toBe(1)
     expect(win.href).toContain('space=desk22')
-    expect(win.href).toContain('view=canvas')
     expect(win.href).toContain('invite=KEEP')
 
     // Filter changes must use replaceState, NOT pushState.
     store.activeKind = 'youtube'
-    store.activeTag = 'go'
+    store.activeTags = ['go', 'design']
     store.searchQuery = 'concurrency'
     await nextTick()
     expect(win.pushCalls.length).toBe(1)
     expect(win.replaceCalls.length).toBeGreaterThanOrEqual(1)
     expect(win.href).toContain('kind=youtube')
     expect(win.href).toContain('tag=go')
+    expect(win.href).toContain('tag=design')
     expect(win.href).toContain('q=concurrency')
 
     // Browser Back (popstate) resets filters and space cleanly without pushing back.
@@ -193,9 +193,164 @@ describe('useUrlSync', () => {
     expect(store.activeSpaceId).toBe('all')
     expect(store.viewMode).toBe('list')
     expect(store.activeKind).toBe('all')
-    expect(store.activeTag).toBeNull()
+    expect(store.activeTags).toEqual([])
     expect(store.searchQuery).toBe('')
     expect(win.pushCalls.length).toBe(1)
+
+    scope.stop()
+  })
+
+  it('falls back to all spaces and strips unmatched ?space= from the URL', async () => {
+    const win = createMockWindow('/?space=missing99&view=canvas&invite=INV1')
+    vi.stubGlobal('window', win)
+
+    const store = reactive({
+      activeSpaceId: 'sp-uuid-2',
+      viewMode: 'canvas' as 'list' | 'canvas',
+      activeKind: 'all' as 'all' | 'image',
+      activeTags: [] as string[],
+      searchQuery: '',
+      selectSpace(id: string) {
+        this.activeSpaceId = id
+        if (id === 'all' && this.viewMode === 'canvas') this.viewMode = 'list'
+      },
+      setViewMode(mode: 'list' | 'canvas') {
+        if (mode === 'canvas' && this.activeSpaceId === 'all') {
+          this.viewMode = 'list'
+          return
+        }
+        this.viewMode = mode
+      },
+    })
+
+    const spaces = ref<Space[]>([])
+    const enabled = ref(true)
+    const scope = effectScope()
+    scope.run(() => {
+      useUrlSync(store, spaces, enabled)
+    })
+
+    spaces.value = [...SPACES]
+    await nextTick()
+    await nextTick()
+
+    expect(store.activeSpaceId).toBe('all')
+    expect(store.viewMode).toBe('list')
+    expect(win.href).toBe('/?invite=INV1')
+    expect(win.pushCalls).toEqual([])
+    expect(win.replaceCalls.length).toBe(1)
+
+    scope.stop()
+  })
+
+  it('omits kind, tag, and q in canvas view and restores them when switching back to list', async () => {
+    const win = createMockWindow('/?space=desk22&kind=image&tag=ui&q=grid')
+    vi.stubGlobal('window', win)
+
+    const store = reactive({
+      activeSpaceId: 'all',
+      viewMode: 'list' as 'list' | 'canvas',
+      activeKind: 'all' as 'all' | 'image',
+      activeTags: [] as string[],
+      searchQuery: '',
+      selectSpace(id: string) {
+        this.activeSpaceId = id
+      },
+      setViewMode(mode: 'list' | 'canvas') {
+        this.viewMode = mode
+      },
+    })
+
+    const spaces = ref<Space[]>([])
+    const enabled = ref(true)
+    const scope = effectScope()
+    scope.run(() => {
+      useUrlSync(store, spaces, enabled)
+    })
+
+    spaces.value = [...SPACES]
+    await nextTick()
+    await nextTick()
+
+    expect(win.href).toBe('/?space=desk22&kind=image&tag=ui&q=grid')
+
+    store.setViewMode('canvas')
+    await nextTick()
+    expect(win.href).toBe('/?space=desk22&view=canvas')
+
+    // Filter mutations while on canvas keep canvas URL free of library filters.
+    store.searchQuery = 'layout'
+    await nextTick()
+    expect(win.href).toBe('/?space=desk22&view=canvas')
+
+    store.setViewMode('list')
+    await nextTick()
+    expect(win.href).toBe('/?space=desk22&kind=image&tag=ui&q=layout')
+
+    scope.stop()
+  })
+
+  it('normalizes, deduplicates, and caps ?tag= query params at 10', async () => {
+    const query = [
+      'tag=UI',
+      'tag=%23ui',
+      'tag=%20%23%23UI%20',
+      'tag=',
+      'tag=%20%20',
+      'tag=%23',
+      'tag=design',
+      'tag=Go',
+      'tag=vue',
+      'tag=ts',
+      'tag=css',
+      'tag=a11y',
+      'tag=motion',
+      'tag=layout',
+      'tag=canvas',
+      'tag=overflow1',
+      'tag=overflow2',
+    ].join('&')
+    const win = createMockWindow(`/?${query}`)
+    vi.stubGlobal('window', win)
+
+    const store = reactive({
+      activeSpaceId: 'all',
+      viewMode: 'list' as 'list' | 'canvas',
+      activeKind: 'all' as 'all' | 'image',
+      activeTags: [] as string[],
+      searchQuery: '',
+      selectSpace(id: string) {
+        this.activeSpaceId = id
+      },
+      setViewMode(mode: 'list' | 'canvas') {
+        this.viewMode = mode
+      },
+    })
+
+    const spaces = ref<Space[]>([])
+    const enabled = ref(true)
+    const scope = effectScope()
+    scope.run(() => {
+      useUrlSync(store, spaces, enabled)
+    })
+
+    spaces.value = [...SPACES]
+    await nextTick()
+    await nextTick()
+
+    expect(store.activeTags).toEqual([
+      'ui',
+      'design',
+      'go',
+      'vue',
+      'ts',
+      'css',
+      'a11y',
+      'motion',
+      'layout',
+      'canvas',
+    ])
+    expect(store.activeTags).toHaveLength(10)
 
     scope.stop()
   })

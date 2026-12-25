@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Item, Space, User } from '@shared-pool/api-client'
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { useDebounce, useEventListener } from '@vueuse/core'
 import { TooltipProvider } from 'reka-ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -22,7 +22,7 @@ import { useRealtimeSync } from '@/composables/useRealtimeSync'
 import { useTheme } from '@/composables/useTheme'
 import { useUrlSync } from '@/composables/useUrlSync'
 import { api, setUnauthorizedHandler, toApiError, uploadImageItem } from '@/lib/api'
-import { useAppStore } from '@/stores/app'
+import { normalizeFilterTag, useAppStore } from '@/stores/app'
 import SolarGalleryAddLinear from '~icons/solar/gallery-add-linear'
 
 const app = useAppStore()
@@ -121,17 +121,18 @@ const itemsQuery = useQuery({
     'items',
     app.activeSpaceId,
     app.activeKind,
-    app.activeTag,
+    app.activeTags.join(','),
     debouncedQuery.value,
   ]),
   enabled: computed(() => currentUser.value !== null && app.viewMode === 'list'),
+  placeholderData: keepPreviousData,
   queryFn: async () => {
     const { data, error, response } = await api.GET('/api/v1/items', {
       params: {
         query: {
           space_id: app.activeSpaceId !== 'all' ? app.activeSpaceId : undefined,
           kind: app.activeKind !== 'all' ? app.activeKind : undefined,
-          tag: app.activeTag ?? undefined,
+          tags: app.activeTags.length > 0 ? app.activeTags : undefined,
           q: debouncedQuery.value.trim() || undefined,
           limit: 120,
         },
@@ -151,6 +152,17 @@ const tagsQuery = useQuery({
     })
     if (error) throw toApiError(error, response, 'Failed to load tags')
     return data.tags
+  },
+})
+
+const aiStatusQuery = useQuery({
+  queryKey: ['ai-status'],
+  enabled: computed(() => currentUser.value !== null),
+  staleTime: 60_000,
+  queryFn: async () => {
+    const { data, error, response } = await api.GET('/api/v1/ai/status')
+    if (error) throw toApiError(error, response, 'Failed to load AI status')
+    return data
   },
 })
 
@@ -191,7 +203,7 @@ const activeSpace = computed(() => spaces.value.find((s) => s.id === app.activeS
 const editingSpace = computed(() => spaces.value.find((s) => s.id === app.editingSpaceId) ?? null)
 const totalItems = computed(() => spaces.value.reduce((acc, s) => acc + s.item_count, 0))
 const hasActiveFilters = computed(
-  () => app.activeKind !== 'all' || app.activeTag !== null || app.searchQuery.trim() !== '',
+  () => app.activeKind !== 'all' || app.activeTags.length > 0 || app.searchQuery.trim() !== '',
 )
 
 useUrlSync(
@@ -202,8 +214,19 @@ useUrlSync(
 
 function clearLibraryFilters() {
   app.activeKind = 'all'
-  app.activeTag = null
+  app.activeTags = []
   app.searchQuery = ''
+}
+
+function onSelectTagFromInspector(tag: string) {
+  if (app.viewMode !== 'list') {
+    app.setViewMode('list')
+  }
+  const normalized = normalizeFilterTag(tag)
+  if (normalized && !app.activeTags.includes(normalized)) {
+    app.toggleTag(normalized)
+  }
+  app.closeItem()
 }
 
 const localSelectedItem = computed(() => {
@@ -276,6 +299,18 @@ function isEditableTarget(el: EventTarget | null): boolean {
 useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   if (!currentUser.value) return
   if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'k' || e.code === 'KeyK')) {
+    if (
+      app.lightboxItem ||
+      app.quickAddOpen ||
+      app.settingsOpen ||
+      app.createSpaceOpen ||
+      app.editingSpaceId !== null ||
+      app.triageOpen ||
+      app.autoOrganizeOpen ||
+      document.querySelector('[role="alertdialog"]')
+    ) {
+      return
+    }
     e.preventDefault()
     app.commandOpen = !app.commandOpen
     return
@@ -386,10 +421,17 @@ async function handleDrop(e: DragEvent) {
       :toast-options="{ style: { fontFamily: 'var(--font-sans)', fontSize: '12.5px' } }"
     />
 
-    <div v-if="booting" class="flex min-h-dvh items-center justify-center">
+    <div
+      v-if="booting"
+      role="status"
+      aria-live="polite"
+      class="flex min-h-dvh items-center justify-center"
+    >
       <div
+        aria-hidden="true"
         class="size-5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--fg-primary)]"
       />
+      <span class="sr-only">Loading Shared Pool…</span>
     </div>
 
     <div
@@ -461,8 +503,10 @@ async function handleDrop(e: DragEvent) {
         :spaces="spaces"
         :items="items"
         :tags="tags"
+        :tags-error="tagsQuery.isError.value"
         :selected-item-id="app.selectedItemId"
         :is-pending="itemsQuery.isPending.value"
+        :is-fetching="itemsQuery.isFetching.value"
         :is-error="itemsQuery.isError.value"
         :has-active-filters="hasActiveFilters"
         @open-item="app.openItem($event)"
@@ -470,14 +514,17 @@ async function handleDrop(e: DragEvent) {
         @open-quick-add="app.openQuickAdd()"
         @clear-filters="clearLibraryFilters"
         @retry="itemsQuery.refetch()"
+        @retry-tags="tagsQuery.refetch()"
       />
 
       <div
         v-if="dragOverActive"
+        role="status"
+        aria-live="polite"
         class="pointer-events-none fixed inset-3 z-[var(--z-modal)] flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--focus-ring)] bg-[var(--bg-canvas)]/85 backdrop-blur-xs"
       >
         <div class="flex flex-col items-center gap-2 text-[var(--fg-primary)]">
-          <SolarGalleryAddLinear class="size-7 text-[var(--focus-ring)]" />
+          <SolarGalleryAddLinear aria-hidden="true" class="size-7 text-[var(--focus-ring)]" />
           <span class="text-[14px] font-medium">Drop images to save to Shared Pool</span>
         </div>
       </div>
@@ -485,10 +532,12 @@ async function handleDrop(e: DragEvent) {
       <ItemInspector
         :item="selectedItem"
         :spaces="spaces"
+        :ai-configured="aiStatusQuery.data.value?.configured"
         @close="app.closeItem()"
         @updated="invalidateLibrary()"
         @deleted="invalidateLibrary()"
         @zoom="app.lightboxItem = $event"
+        @select-tag="onSelectTagFromInspector"
       />
 
       <ImageLightbox :item="app.lightboxItem" @close="app.lightboxItem = null" />

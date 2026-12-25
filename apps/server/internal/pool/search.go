@@ -57,20 +57,46 @@ func clampLimitOffset(limit, offset int32) (int32, int32) {
 	return limit, offset
 }
 
+const maxFilterTags = 10
+
+// normalizeFilterTags sanitizes and deduplicates tag filters while keeping the
+// legacy single-tag field working alongside multi-tag filtering.
+func normalizeFilterTags(f ListItemsFilter) []string {
+	seen := make(map[string]struct{}, min(len(f.Tags)+1, maxFilterTags))
+	out := make([]string, 0, min(len(f.Tags)+1, maxFilterTags))
+	add := func(raw string) {
+		if len(out) >= maxFilterTags {
+			return
+		}
+		t := ai.SanitizeTag(raw)
+		if t == "" {
+			return
+		}
+		if _, dup := seen[t]; dup {
+			return
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	add(f.Tag)
+	for _, raw := range f.Tags {
+		add(raw)
+	}
+	return out
+}
+
 func (s *Service) buildListItemsParams(f ListItemsFilter, limit, offset int32) db.ListItemsParams {
 	params := db.ListItemsParams{
 		UserID:      f.UserID,
 		LimitCount:  limit,
 		OffsetCount: offset,
+		Tags:        normalizeFilterTags(f),
 	}
 	if f.SpaceID != nil && *f.SpaceID != uuid.Nil {
 		params.SpaceID = uuid.NullUUID{UUID: *f.SpaceID, Valid: true}
 	}
 	if k := strings.TrimSpace(f.Kind); k != "" {
 		params.Kind = &k
-	}
-	if t := ai.SanitizeTag(f.Tag); t != "" {
-		params.Tag = &t
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		params.Query = &q
@@ -107,15 +133,13 @@ func (s *Service) searchSemanticTx(ctx context.Context, f ListItemsFilter, query
 		QueryEmbedding: queryVec,
 		EmbeddingModel: s.AI.EmbeddingModelName(),
 		LimitCount:     limit,
+		Tags:           normalizeFilterTags(f),
 	}
 	if f.SpaceID != nil && *f.SpaceID != uuid.Nil {
 		params.SpaceID = uuid.NullUUID{UUID: *f.SpaceID, Valid: true}
 	}
 	if k := strings.TrimSpace(f.Kind); k != "" {
 		params.Kind = &k
-	}
-	if t := ai.SanitizeTag(f.Tag); t != "" {
-		params.Tag = &t
 	}
 
 	rows, err := s.Queries.WithTx(tx).SearchItemsSemantic(ctx, params)

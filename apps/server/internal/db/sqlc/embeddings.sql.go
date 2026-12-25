@@ -432,7 +432,7 @@ LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $2
 WHERE (s.owner_id = $2 OR sm.user_id = $2)
   AND ($3::uuid IS NULL OR i.space_id = $3)
   AND ($4::text IS NULL OR i.kind = $4)
-  AND ($5::text IS NULL OR $5::text = ANY(i.tags))
+  AND (cardinality($5::text[]) = 0 OR i.tags @> $5::text[])
   AND i.embedding_status = 'done'
   AND i.embedding IS NOT NULL
   AND i.embedding_model = $6::text
@@ -445,7 +445,7 @@ type SearchItemsSemanticParams struct {
 	UserID         uuid.UUID          `json:"user_id"`
 	SpaceID        uuid.NullUUID      `json:"space_id"`
 	Kind           *string            `json:"kind"`
-	Tag            *string            `json:"tag"`
+	Tags           []string           `json:"tags"`
 	EmbeddingModel string             `json:"embedding_model"`
 	LimitCount     int32              `json:"limit_count"`
 }
@@ -463,7 +463,7 @@ func (q *Queries) SearchItemsSemantic(ctx context.Context, arg SearchItemsSemant
 		arg.UserID,
 		arg.SpaceID,
 		arg.Kind,
-		arg.Tag,
+		arg.Tags,
 		arg.EmbeddingModel,
 		arg.LimitCount,
 	)

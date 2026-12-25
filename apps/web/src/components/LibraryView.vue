@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import type { Item, Space, TagCount } from '@shared-pool/api-client'
+import { ref } from 'vue'
 import FilterBar from '@/components/FilterBar.vue'
 import ItemCard from '@/components/ItemCard.vue'
+import KindIcon from '@/components/ui/KindIcon.vue'
 import { PASTE_SHORTCUT } from '@/lib/shortcuts'
+import { useAppStore, type ItemKindFilter } from '@/stores/app'
 import SolarAddCircleLinear from '~icons/solar/add-circle-linear'
+import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarGalleryAddLinear from '~icons/solar/gallery-add-linear'
 import SolarStarsMinimalisticLinear from '~icons/solar/stars-minimalistic-linear'
 
@@ -13,8 +17,10 @@ defineProps<{
   spaces: Space[]
   items: Item[]
   tags: TagCount[]
+  tagsError?: boolean
   selectedItemId: string | null
   isPending: boolean
+  isFetching?: boolean
   isError: boolean
   hasActiveFilters: boolean
 }>()
@@ -25,29 +31,52 @@ const emit = defineEmits<{
   openQuickAdd: []
   clearFilters: []
   retry: []
+  retryTags: []
 }>()
+
+const app = useAppStore()
+const filterBarRef = ref<InstanceType<typeof FilterBar> | null>(null)
+
+const KIND_LABELS: Record<Exclude<ItemKindFilter, 'all'>, string> = {
+  web: 'Web',
+  pinterest: 'Pinterest',
+  x: 'X',
+  reddit: 'Reddit',
+  youtube: 'YouTube',
+  image: 'Images',
+}
+
+function onClearFilters() {
+  filterBarRef.value?.resetTagMode()
+  emit('clearFilters')
+}
 </script>
 
 <template>
-  <FilterBar :tags="tags" />
+  <FilterBar
+    ref="filterBarRef"
+    :tags="tags"
+    :tags-error="tagsError"
+    @retry-tags="emit('retryTags')"
+  />
 
   <!-- Inbox AI Triage Bar -->
   <div
     v-if="activeSpace?.is_inbox && activeSpace.item_count > 0"
     class="flex w-full items-center justify-between gap-3 px-4 pb-4 sm:px-6"
   >
-    <div class="flex items-center gap-2 text-[13px] text-[var(--fg-secondary)]">
-      <span class="font-mono text-[12px] text-[var(--fg-primary)] tabular-nums">
+    <div class="flex min-w-0 items-center gap-2 text-[13px] text-[var(--fg-secondary)]">
+      <span class="shrink-0 font-mono text-[12px] text-[var(--fg-primary)] tabular-nums">
         {{ activeSpace.item_count }}
       </span>
-      <span>unsorted item(s) in Inbox</span>
+      <span class="truncate">unsorted item(s) in Inbox</span>
     </div>
     <button
       type="button"
-      class="pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent-tint)] px-3.5 text-[12.5px] font-medium text-[var(--focus-ring)]"
+      class="pressable flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--accent-tint)] px-3.5 text-[12.5px] font-medium text-[var(--focus-ring)]"
       @click="emit('openTriage')"
     >
-      <SolarStarsMinimalisticLinear aria-hidden="true" class="size-4" />
+      <SolarStarsMinimalisticLinear aria-hidden="true" class="size-4 shrink-0" />
       <span>Auto-sort Inbox</span>
     </button>
   </div>
@@ -100,7 +129,9 @@ const emit = defineEmits<{
     <!-- Masonry Grid -->
     <div
       v-else-if="items.length > 0"
-      class="columns-1 gap-4 sm:columns-2 md:columns-3 lg:columns-4 xl:columns-5 2xl:columns-6"
+      :aria-busy="isFetching && !isPending ? 'true' : undefined"
+      class="columns-1 gap-4 transition-opacity duration-150 sm:columns-2 md:columns-3 lg:columns-4 xl:columns-5 2xl:columns-6"
+      :class="isFetching && !isPending && 'opacity-70'"
     >
       <ItemCard
         v-for="item in items"
@@ -115,16 +146,55 @@ const emit = defineEmits<{
     <!-- Filtered Zero State -->
     <div
       v-else-if="hasActiveFilters"
-      class="mx-auto mt-20 flex max-w-xs flex-col items-center text-center"
+      class="mx-auto mt-20 flex max-w-sm flex-col items-center text-center"
     >
       <h2 class="text-[14px] font-semibold text-balance">No matching references</h2>
       <p class="mt-1 text-[12.5px] text-[var(--fg-secondary)] text-pretty">
         Try adjusting your search query, source category, or tag filter.
       </p>
+      <div class="mt-3 flex max-w-full flex-wrap items-center justify-center gap-1.5">
+        <button
+          v-if="app.activeKind !== 'all'"
+          type="button"
+          :aria-label="`Remove source filter ${KIND_LABELS[app.activeKind]}`"
+          class="pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] pr-1.5 pl-2.5 text-[12px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
+          @click="app.activeKind = 'all'"
+        >
+          <KindIcon :name="app.activeKind" size="size-3.5 shrink-0" />
+          <span>{{ KIND_LABELS[app.activeKind] }}</span>
+          <SolarCloseCircleLinear aria-hidden="true" class="size-3.5 text-[var(--fg-muted)]" />
+        </button>
+
+        <button
+          v-for="tag in app.activeTags"
+          :key="tag"
+          type="button"
+          :aria-label="`Remove tag filter ${tag}`"
+          class="pressable inline-flex h-7 max-w-full cursor-pointer items-center gap-1 rounded-full bg-[var(--accent-tint)] pr-1.5 pl-2.5 text-[12px] font-medium text-[var(--focus-ring)] hover:opacity-90"
+          @click="app.removeTag(tag)"
+        >
+          <span class="min-w-0 truncate">#{{ tag }}</span>
+          <SolarCloseCircleLinear aria-hidden="true" class="size-3.5 shrink-0" />
+        </button>
+
+        <button
+          v-if="app.searchQuery.trim()"
+          type="button"
+          :aria-label="`Clear search query ${app.searchQuery.trim()}`"
+          class="pressable inline-flex h-7 max-w-full cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-subtle)] pr-1.5 pl-2.5 text-[12px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
+          @click="app.searchQuery = ''"
+        >
+          <span class="min-w-0 max-w-[180px] truncate">“{{ app.searchQuery.trim() }}”</span>
+          <SolarCloseCircleLinear
+            aria-hidden="true"
+            class="size-3.5 shrink-0 text-[var(--fg-muted)]"
+          />
+        </button>
+      </div>
       <button
         type="button"
         class="pressable mt-4 h-9 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-4 text-[12.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)]"
-        @click="emit('clearFilters')"
+        @click="onClearFilters"
       >
         Clear filters
       </button>

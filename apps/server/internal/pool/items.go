@@ -24,6 +24,7 @@ type ListItemsFilter struct {
 	SpaceID *uuid.UUID
 	Kind    string
 	Tag     string
+	Tags    []string
 	Query   string
 	Mode    string
 	Limit   int32

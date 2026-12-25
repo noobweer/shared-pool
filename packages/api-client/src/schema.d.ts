@@ -1679,6 +1679,7 @@ export interface operations {
         space_id?: string
         kind?: string
         tag?: string
+        tags?: string[] | null
         q?: string
         mode?: 'auto' | 'lexical' | 'semantic'
         limit?: number

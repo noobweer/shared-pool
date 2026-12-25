@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Item } from '@shared-pool/api-client'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { ItemRect } from '@/components/canvas/canvasMath'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
@@ -32,6 +32,13 @@ watch(
   },
 )
 
+const hasMedia = computed(() => Boolean(props.item.thumb_url || props.item.media_url))
+const hasKnownAspect = computed(() => props.item.media_width > 0 && props.item.media_height > 0)
+const mediaBoxStyle = computed(() => {
+  if (!hasMedia.value || !hasKnownAspect.value) return undefined
+  return { aspectRatio: `${props.item.media_width} / ${props.item.media_height}` }
+})
+
 function openExternal() {
   const safe = safeHttpUrl(props.item.url)
   if (safe) window.open(safe, '_blank', 'noopener,noreferrer')
@@ -58,16 +65,24 @@ function openExternal() {
     @keydown.space.self.prevent="emit('open')"
   >
     <div
-      v-if="(item.thumb_url || item.media_url) && !imgFailed"
+      v-if="hasMedia"
       class="w-full overflow-hidden bg-[var(--bg-subtle)]"
+      :class="hasKnownAspect ? 'max-h-[380px]' : 'aspect-[16/10]'"
+      :style="mediaBoxStyle"
     >
       <img
+        v-if="!imgFailed"
         :src="resolveMediaUrl(item.thumb_url || item.media_url)"
         :alt="item.title || 'Saved preview'"
+        :width="item.media_width || undefined"
+        :height="item.media_height || undefined"
         draggable="false"
-        class="block h-auto max-h-[380px] w-full object-cover object-top"
+        class="block h-full w-full object-cover object-top"
         @error="imgFailed = true"
       />
+      <div v-else class="flex h-full w-full items-center justify-center text-[var(--fg-muted)]">
+        <KindIcon :name="item.kind" size="size-6 opacity-55" />
+      </div>
     </div>
     <div
       v-else
@@ -77,7 +92,9 @@ function openExternal() {
     </div>
 
     <div class="space-y-1 p-3">
-      <h3 class="line-clamp-2 text-[13.5px] font-medium leading-snug text-[var(--fg-primary)]">
+      <h3
+        class="line-clamp-2 break-words [overflow-wrap:anywhere] text-[13.5px] font-medium leading-snug text-[var(--fg-primary)]"
+      >
         {{ item.title || item.domain }}
       </h3>
       <div class="flex items-center gap-1.5 text-[11.5px] text-[var(--fg-muted)]">

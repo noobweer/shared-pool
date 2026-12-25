@@ -34,6 +34,7 @@
   --fg-inverse: light-dark(#ffffff, #101012);
 
   --focus-ring: light-dark(#0070cc, #58a6ff);
+  --accent-text: light-dark(#005a9e, #58a6ff);
   --brand-mark: light-dark(#292524, #d6d3d1);
   --accent-tint: light-dark(rgba(0, 112, 204, 0.09), rgba(88, 166, 255, 0.15));
   --danger: light-dark(#dc2626, #f87171);
@@ -165,8 +166,10 @@
   transition: background-color 140ms ease;
 }
 
-.sp-field:hover:not(:disabled) {
-  background-color: var(--bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .sp-field:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+  }
 }
 
 .sp-field:focus,
@@ -282,6 +285,7 @@
 .sp-pop-content[data-state='closed'] {
   opacity: 0;
   transform: scale(0.97);
+  transition-duration: 100ms;
   pointer-events: none;
 }
 
@@ -297,6 +301,7 @@
 
 .sp-backdrop[data-state='closed'] {
   opacity: 0;
+  transition-duration: 130ms;
   pointer-events: none;
 }
 
@@ -317,6 +322,7 @@
 .sp-modal-content[data-state='closed'] {
   opacity: 0;
   transform: scale(0.97);
+  transition-duration: 130ms;
   pointer-events: none;
 }
 
@@ -337,6 +343,7 @@
 .sp-drawer-right[data-state='closed'] {
   opacity: 0;
   transform: translateX(24px);
+  transition-duration: 180ms;
   pointer-events: none;
 }
 

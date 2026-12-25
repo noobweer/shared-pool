@@ -73,7 +73,7 @@ const sectionColorClasses: Record<string, string> = {
           v-model="titleDraft"
           type="text"
           aria-label="Section title"
-          class="h-7 rounded-md bg-[var(--bg-surface)] px-2 text-[13px] font-semibold text-[var(--fg-primary)]"
+          class="h-7 select-text rounded-md bg-[var(--bg-surface)] px-2 text-[13px] font-semibold text-[var(--fg-primary)]"
           @keydown.enter="
             (e: KeyboardEvent) => {
               if (!e.isComposing) emit('commitRename')
