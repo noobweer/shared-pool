@@ -5,7 +5,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import IconButton from '@/components/ui/IconButton.vue'
 import SpaceSelect from '@/components/ui/SpaceSelect.vue'
-import { api, uploadImageItem } from '@/lib/api'
+import { api, toApiError, uploadImageItem } from '@/lib/api'
 import SolarCloseCircleLinear from '~icons/solar/close-circle-linear'
 import SolarGalleryAddLinear from '~icons/solar/gallery-add-linear'
 import SolarLinkLinear from '~icons/solar/link-linear'
@@ -142,7 +142,7 @@ async function submit(force = false) {
     }
 
     if (!url.value.trim()) return
-    const { data, error } = await api.POST('/api/v1/items', {
+    const { data, error, response } = await api.POST('/api/v1/items', {
       body: {
         url: url.value.trim(),
         space_id: spaceId.value || undefined,
@@ -152,7 +152,7 @@ async function submit(force = false) {
       },
     })
     if (error || !data) {
-      toast.error((error as { detail?: string })?.detail || 'Failed to save link')
+      toast.error(toApiError(error, response, 'Failed to save link').message)
       return
     }
     if (data.duplicate) {

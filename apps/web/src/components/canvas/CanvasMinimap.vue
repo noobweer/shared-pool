@@ -155,7 +155,7 @@ function onKeydown(e: KeyboardEvent) {
 
 <template>
   <div
-    class="sp-overlay sp-pop-content fixed right-3 bottom-[calc(max(14px,env(safe-area-inset-bottom))+56px)] z-[var(--z-chrome)] overflow-hidden rounded-2xl p-2 md:right-6 md:bottom-[70px]"
+    class="sp-overlay sp-pop-content fixed right-[max(0.75rem,env(safe-area-inset-right))] bottom-[calc(max(14px,env(safe-area-inset-bottom))+56px)] z-[var(--z-chrome)] overflow-hidden rounded-2xl p-2 md:right-[max(1.5rem,env(safe-area-inset-right))] md:bottom-[70px]"
     @pointerdown.stop
   >
     <div class="mb-1.5 flex items-center justify-between gap-2 px-1">

@@ -524,7 +524,7 @@ LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = $1
 WHERE (s.owner_id = $1 OR sm.user_id = $1)
   AND ($2::uuid IS NULL OR i.space_id = $2)
   AND ($3::text IS NULL OR i.kind = $3)
-  AND ($4::text IS NULL OR $4::text = ANY(i.tags))
+  AND (cardinality($4::text[]) = 0 OR i.tags @> $4::text[])
   AND (
       $5::text IS NULL
       OR $5::text = ''
@@ -549,7 +549,7 @@ type ListItemsParams struct {
 	UserID      uuid.UUID     `json:"user_id"`
 	SpaceID     uuid.NullUUID `json:"space_id"`
 	Kind        *string       `json:"kind"`
-	Tag         *string       `json:"tag"`
+	Tags        []string      `json:"tags"`
 	Query       *string       `json:"query"`
 	OffsetCount int32         `json:"offset_count"`
 	LimitCount  int32         `json:"limit_count"`
@@ -566,7 +566,7 @@ func (q *Queries) ListItems(ctx context.Context, arg ListItemsParams) ([]ListIte
 		arg.UserID,
 		arg.SpaceID,
 		arg.Kind,
-		arg.Tag,
+		arg.Tags,
 		arg.Query,
 		arg.OffsetCount,
 		arg.LimitCount,

@@ -2456,6 +2456,21 @@
             }
           },
           {
+            "explode": true,
+            "in": "query",
+            "name": "tags",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 10,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          {
             "explode": false,
             "in": "query",
             "name": "q",

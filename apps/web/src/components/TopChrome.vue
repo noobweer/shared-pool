@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Space } from '@shared-pool/api-client'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import BrandLogo from '@/components/ui/BrandLogo.vue'
 import IconButton from '@/components/ui/IconButton.vue'
 import KindIcon from '@/components/ui/KindIcon.vue'
@@ -26,6 +26,32 @@ const props = defineProps<{
 const app = useAppStore()
 const { resolvedTheme, toggleTheme } = useTheme()
 const spacePopoverOpen = ref(false)
+let registeredOpen = false
+
+function syncPopoverRegistration(isOpen: boolean) {
+  if (isOpen && !registeredOpen) {
+    registeredOpen = true
+    app.trackPopoverOpen(1)
+  } else if (!isOpen && registeredOpen) {
+    registeredOpen = false
+    app.trackPopoverOpen(-1)
+  }
+}
+
+watch(spacePopoverOpen, syncPopoverRegistration)
+
+watch(
+  () => app.commandOpen,
+  (isCmdOpen) => {
+    if (isCmdOpen && spacePopoverOpen.value) {
+      spacePopoverOpen.value = false
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  syncPopoverRegistration(false)
+})
 
 const currentSpace = computed(() => {
   if (app.activeSpaceId === 'all') return null
@@ -53,11 +79,23 @@ const spaceLabel = computed(() => {
   if (currentSpace.value) return currentSpace.value.name
   return props.spaces.length === 0 ? 'Space' : 'All Pool'
 })
+
+const spaceCount = computed<number | null>(() => {
+  if (currentSpace.value) return currentSpace.value.item_count
+  if (app.activeSpaceId === 'all') return props.totalItems
+  return null
+})
+
+const spaceSwitcherLabel = computed(() => {
+  if (spaceCount.value === null) return `${spaceLabel.value} — switch space`
+  const unit = spaceCount.value === 1 ? 'item' : 'items'
+  return `${spaceLabel.value} (${spaceCount.value} ${unit}) — switch space`
+})
 </script>
 
 <template>
   <header
-    class="pointer-events-none fixed inset-x-0 top-0 z-[var(--z-chrome)] flex items-center justify-between gap-2 px-3 pt-[max(14px,env(safe-area-inset-top))] sm:px-6 md:grid md:grid-cols-[1fr_auto_1fr]"
+    class="pointer-events-none fixed inset-x-0 top-0 z-[var(--z-chrome)] flex items-center justify-between gap-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(14px,env(safe-area-inset-top))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] md:grid md:grid-cols-[1fr_auto_1fr]"
   >
     <!-- Left floating pill: Brand + Space switcher -->
     <div
@@ -74,8 +112,8 @@ const spaceLabel = computed(() => {
         <PopoverTrigger as-child>
           <button
             type="button"
-            :aria-label="`${spaceLabel} — switch space`"
-            class="flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13.5px] font-medium text-[var(--fg-primary)] transition-colors duration-140 hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] sm:gap-2 sm:px-3"
+            :aria-label="spaceSwitcherLabel"
+            class="pressable flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[13.5px] font-medium text-[var(--fg-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] sm:gap-2 sm:px-3"
           >
             <KindIcon :name="currentSpace?.icon ?? 'all'" :active="true" size="size-4 shrink-0" />
             <span class="max-w-[100px] truncate sm:max-w-[200px]">
@@ -84,13 +122,7 @@ const spaceLabel = computed(() => {
             <span
               class="hidden font-mono text-[12px] text-[var(--fg-muted)] tabular-nums sm:inline"
             >
-              {{
-                currentSpace
-                  ? currentSpace.item_count
-                  : app.activeSpaceId === 'all'
-                    ? totalItems
-                    : '—'
-              }}
+              {{ spaceCount !== null ? spaceCount : '—' }}
             </span>
             <SolarAltArrowDownLinear
               aria-hidden="true"

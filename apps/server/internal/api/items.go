@@ -14,13 +14,14 @@ import (
 )
 
 type ListItemsInput struct {
-	SpaceID string `query:"space_id" maxLength:"64"`
-	Kind    string `query:"kind" maxLength:"32"`
-	Tag     string `query:"tag" maxLength:"64"`
-	Query   string `query:"q" maxLength:"200"`
-	Mode    string `query:"mode" default:"auto" enum:"auto,lexical,semantic" maxLength:"16"`
-	Limit   int32  `query:"limit" default:"60" minimum:"1" maximum:"200"`
-	Offset  int32  `query:"offset" default:"0" minimum:"0" maximum:"100000"`
+	SpaceID string   `query:"space_id" maxLength:"64"`
+	Kind    string   `query:"kind" maxLength:"32"`
+	Tag     string   `query:"tag" maxLength:"64"`
+	Tags    []string `query:"tags,explode" maxItems:"10"`
+	Query   string   `query:"q" maxLength:"200"`
+	Mode    string   `query:"mode" default:"auto" enum:"auto,lexical,semantic" maxLength:"16"`
+	Limit   int32    `query:"limit" default:"60" minimum:"1" maximum:"200"`
+	Offset  int32    `query:"offset" default:"0" minimum:"0" maximum:"100000"`
 }
 
 type ListItemsOutput struct {
@@ -120,6 +121,7 @@ func (s *Server) registerItems(api huma.API, itemsLimiter *auth.IPRateLimiter) {
 			SpaceID: spacePtr,
 			Kind:    input.Kind,
 			Tag:     input.Tag,
+			Tags:    input.Tags,
 			Query:   input.Query,
 			Mode:    input.Mode,
 			Limit:   input.Limit,
@@ -269,6 +271,9 @@ func (s *Server) registerItems(api huma.API, itemsLimiter *auth.IPRateLimiter) {
 			CanvasW:      input.Body.CanvasW,
 		})
 		if err != nil {
+			if errors.Is(err, pool.ErrInvalidInput) {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
 			if errors.Is(err, pool.ErrNotFound) {
 				return nil, huma.Error404NotFound("item or target space not found")
 			}

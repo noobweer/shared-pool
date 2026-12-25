@@ -24,15 +24,17 @@ import ItemInspectorForm from '@/components/inspector/ItemInspectorForm.vue'
 import SimilarItemsSection, {
   type SimilarItemEntry,
 } from '@/components/inspector/SimilarItemsSection.vue'
-import { useCanHover } from '@/composables/useCanHover'
 import { useCopyTag } from '@/composables/useCopyTag'
 import { api, toApiError } from '@/lib/api'
-import { useAppStore } from '@/stores/app'
+import { normalizeFilterTag, useAppStore } from '@/stores/app'
 import SolarTrashBinMinimalisticLinear from '~icons/solar/trash-bin-minimalistic-linear'
+
+const MAX_ITEM_TAGS = 20
 
 const props = defineProps<{
   item: Item | null
   spaces: Space[]
+  aiConfigured?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -40,10 +42,10 @@ const emit = defineEmits<{
   updated: [item: Item]
   deleted: [id: string]
   zoom: [item: Item]
+  selectTag: [tag: string]
 }>()
 
 const isDesktop = useMediaQuery('(min-width: 768px)')
-const canHover = useCanHover()
 const app = useAppStore()
 const { activeCopiedRef, copyRef } = useCopyTag()
 
@@ -57,7 +59,7 @@ const deleting = ref(false)
 const reEnriching = ref(false)
 const imgFailed = ref(false)
 const confirmDeleteOpen = ref(false)
-const pendingSimilarItem = ref<Item | null>(null)
+const pendingDiscardAction = ref<'close' | { type: 'open'; item: Item } | null>(null)
 const similarItems = ref<SimilarItemEntry[]>([])
 let loadedItemId: string | null = null
 let lastUpdatedAt = ''
@@ -86,24 +88,39 @@ async function loadSimilarItems(id: string) {
   }
 }
 
+function resetDraftsToItem() {
+  title.value = props.item?.title ?? ''
+  userNote.value = props.item?.user_note ?? ''
+  spaceId.value = props.item?.space_id ?? ''
+  tags.value = [...(props.item?.tags ?? [])]
+  tagDraft.value = ''
+}
+
+function requestClose() {
+  if (isDirty.value) {
+    pendingDiscardAction.value = 'close'
+    return
+  }
+  emit('close')
+}
+
 function selectSimilarItem(it: Item) {
   if (isDirty.value) {
-    pendingSimilarItem.value = it
+    pendingDiscardAction.value = { type: 'open', item: it }
     return
   }
   app.openItem(it.id)
 }
 
-function confirmDiscardAndOpen() {
-  const target = pendingSimilarItem.value
-  pendingSimilarItem.value = null
-  if (target) {
-    title.value = props.item?.title ?? ''
-    userNote.value = props.item?.user_note ?? ''
-    spaceId.value = props.item?.space_id ?? ''
-    tags.value = [...(props.item?.tags ?? [])]
-    tagDraft.value = ''
-    app.openItem(target.id)
+function confirmDiscardAction() {
+  const action = pendingDiscardAction.value
+  pendingDiscardAction.value = null
+  if (!action) return
+  resetDraftsToItem()
+  if (action === 'close') {
+    emit('close')
+  } else {
+    app.openItem(action.item.id)
   }
 }
 
@@ -112,24 +129,40 @@ onBeforeUnmount(() => {
 })
 
 function preventWhenSubOverlay(e: Event) {
-  if (app.lightboxItem || confirmDeleteOpen.value || pendingSimilarItem.value) {
+  if (app.lightboxItem || confirmDeleteOpen.value || pendingDiscardAction.value) {
     e.preventDefault()
+    return
+  }
+  if (isDirty.value) {
+    e.preventDefault()
+    pendingDiscardAction.value = 'close'
   }
 }
 
-function onCloseAutoFocus(e: Event) {
-  if (!canHover.value) {
-    e.preventDefault()
+function parseDraftTags(raw: string): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const piece of raw.split(',')) {
+    const clean = normalizeFilterTag(piece)
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    result.push(clean)
   }
+  return result
 }
 
 const effectiveTags = computed(() => {
-  const clean = tagDraft.value.trim().toLowerCase().replace(/^#/, '')
-  if (!clean || tags.value.includes(clean)) return tags.value
-  return [...tags.value, clean]
+  const merged = [...tags.value]
+  for (const clean of parseDraftTags(tagDraft.value)) {
+    if (merged.includes(clean)) continue
+    if (merged.length >= MAX_ITEM_TAGS) break
+    merged.push(clean)
+  }
+  return merged
 })
 
 const effectiveTitle = computed(() => title.value.trim())
+const isTitleInvalid = computed(() => effectiveTitle.value === '')
 
 function tagsEqual(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false
@@ -154,7 +187,7 @@ watch(
       lastUpdatedAt = ''
       lastEnrichStatus = ''
       imgFailed.value = false
-      pendingSimilarItem.value = null
+      pendingDiscardAction.value = null
       similarAbort?.abort()
       similarItems.value = []
       return
@@ -185,16 +218,26 @@ watch(
 const isOpen = computed({
   get: () => props.item !== null,
   set: (v) => {
-    if (!v) emit('close')
+    if (!v) requestClose()
   },
 })
 
 function addTagFromDraft() {
-  const clean = tagDraft.value.trim().toLowerCase().replace(/^#/, '')
-  if (clean && !tags.value.includes(clean)) {
+  const parts = parseDraftTags(tagDraft.value)
+  tagDraft.value = ''
+  if (parts.length === 0) return
+  let hitLimit = false
+  for (const clean of parts) {
+    if (tags.value.includes(clean)) continue
+    if (tags.value.length >= MAX_ITEM_TAGS) {
+      hitLimit = true
+      break
+    }
     tags.value.push(clean)
   }
-  tagDraft.value = ''
+  if (hitLimit) {
+    toast.info(`Up to ${MAX_ITEM_TAGS} tags per reference`)
+  }
 }
 
 function removeTag(tag: string) {
@@ -202,7 +245,7 @@ function removeTag(tag: string) {
 }
 
 async function saveChanges() {
-  if (!props.item || saving.value || deleting.value) return
+  if (!props.item || saving.value || deleting.value || isTitleInvalid.value) return
   if (!isDirty.value) return
   saving.value = true
   const nextTitle = effectiveTitle.value
@@ -267,7 +310,7 @@ async function confirmDelete() {
 }
 
 async function triggerReEnrich() {
-  if (!props.item || reEnriching.value) return
+  if (!props.item || reEnriching.value || props.aiConfigured === false) return
   reEnriching.value = true
   try {
     const { error, response } = await api.POST('/api/v1/items/{id}/enrich', {
@@ -297,7 +340,6 @@ async function triggerReEnrich() {
         tabindex="-1"
         class="sp-overlay sp-drawer-right fixed inset-y-3 right-3 z-[var(--z-drawer)] flex w-[420px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl focus:outline-none"
         @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
-        @close-auto-focus="onCloseAutoFocus"
         @pointer-down-outside="preventWhenSubOverlay"
         @interact-outside="preventWhenSubOverlay"
         @escape-key-down="preventWhenSubOverlay"
@@ -309,10 +351,11 @@ async function triggerReEnrich() {
             :item="item"
             :copied="activeCopiedRef === item.ref_tag"
             :re-enriching="reEnriching"
+            :ai-configured="aiConfigured"
             @copy-ref="copyRef(item.ref_tag)"
             @zoom="emit('zoom', $event)"
             @re-enrich="triggerReEnrich"
-            @close="emit('close')"
+            @close="requestClose"
           />
 
           <div class="flex-1 space-y-5 overflow-y-auto overscroll-contain p-4">
@@ -329,6 +372,7 @@ async function triggerReEnrich() {
               @img-error="imgFailed = true"
               @add-tag="addTagFromDraft"
               @remove-tag="removeTag"
+              @select-tag="emit('selectTag', $event)"
             />
             <SimilarItemsSection :items="similarItems" @select="selectSimilarItem" />
           </div>
@@ -349,7 +393,7 @@ async function triggerReEnrich() {
             <button
               v-if="isDirty"
               type="button"
-              :disabled="saving || deleting"
+              :disabled="saving || deleting || isTitleInvalid"
               class="pressable sp-active-pill h-9 cursor-pointer rounded-xl px-4 text-[13px] font-medium disabled:opacity-50"
               @click="saveChanges"
             >
@@ -362,14 +406,17 @@ async function triggerReEnrich() {
   </DialogRoot>
 
   <!-- Mobile Swipeable Bottom Sheet (vaul-vue) -->
-  <DrawerRoot v-else v-model:open="isOpen" :dismissible="!app.lightboxItem && !confirmDeleteOpen">
+  <DrawerRoot
+    v-else
+    v-model:open="isOpen"
+    :dismissible="!app.lightboxItem && !confirmDeleteOpen && !pendingDiscardAction"
+  >
     <DrawerPortal>
       <DrawerOverlay class="fixed inset-0 z-[var(--z-drawer)] bg-black/40" />
       <DrawerContent
         tabindex="-1"
         class="sp-overlay fixed inset-x-0 bottom-0 z-[var(--z-drawer)] flex max-h-[88dvh] flex-col rounded-t-2xl pb-[env(safe-area-inset-bottom)] focus:outline-none"
         @open-auto-focus.prevent="($event.currentTarget as HTMLElement)?.focus()"
-        @close-auto-focus="onCloseAutoFocus"
         @pointer-down-outside="preventWhenSubOverlay"
         @interact-outside="preventWhenSubOverlay"
         @escape-key-down="preventWhenSubOverlay"
@@ -382,11 +429,12 @@ async function triggerReEnrich() {
             :item="item"
             :copied="activeCopiedRef === item.ref_tag"
             :re-enriching="reEnriching"
+            :ai-configured="aiConfigured"
             mobile
             @copy-ref="copyRef(item.ref_tag)"
             @zoom="emit('zoom', $event)"
             @re-enrich="triggerReEnrich"
-            @close="emit('close')"
+            @close="requestClose"
           />
 
           <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pt-4 pb-6">
@@ -404,13 +452,13 @@ async function triggerReEnrich() {
               @img-error="imgFailed = true"
               @add-tag="addTagFromDraft"
               @remove-tag="removeTag"
+              @select-tag="emit('selectTag', $event)"
             />
-            <SimilarItemsSection :items="similarItems" @select="selectSimilarItem" />
 
             <button
               v-if="isDirty"
               type="button"
-              :disabled="saving || deleting"
+              :disabled="saving || deleting || isTitleInvalid"
               class="pressable sp-active-pill h-11 w-full rounded-xl text-[14px] font-medium disabled:opacity-50"
               @click="saveChanges"
             >
@@ -428,6 +476,8 @@ async function triggerReEnrich() {
                 <span>Delete reference</span>
               </button>
             </div>
+
+            <SimilarItemsSection :items="similarItems" @select="selectSimilarItem" />
           </div>
         </template>
       </DrawerContent>
@@ -469,10 +519,10 @@ async function triggerReEnrich() {
     </AlertDialogPortal>
   </AlertDialogRoot>
 
-  <!-- Unsaved Changes Confirmation when navigating via Similar references -->
+  <!-- Unsaved Changes Confirmation when closing or switching references -->
   <AlertDialogRoot
-    :open="pendingSimilarItem !== null"
-    @update:open="(v) => !v && (pendingSimilarItem = null)"
+    :open="pendingDiscardAction !== null"
+    @update:open="(v) => !v && (pendingDiscardAction = null)"
   >
     <AlertDialogPortal>
       <AlertDialogOverlay
@@ -485,7 +535,11 @@ async function triggerReEnrich() {
           Discard unsaved changes?
         </AlertDialogTitle>
         <AlertDialogDescription class="mt-1.5 text-[13.5px] text-[var(--fg-secondary)] text-pretty">
-          You have unsaved edits on this reference. Switching now will discard them.
+          {{
+            pendingDiscardAction === 'close'
+              ? 'You have unsaved edits on this reference. Closing now will discard them.'
+              : 'You have unsaved edits on this reference. Switching now will discard them.'
+          }}
         </AlertDialogDescription>
         <div class="mt-5 flex justify-end gap-2">
           <AlertDialogCancel
@@ -495,9 +549,9 @@ async function triggerReEnrich() {
           </AlertDialogCancel>
           <AlertDialogAction
             class="pressable h-9 cursor-pointer rounded-xl bg-[var(--danger-solid)] px-4 text-[13px] font-medium text-white"
-            @click.prevent="confirmDiscardAndOpen"
+            @click.prevent="confirmDiscardAction"
           >
-            Discard &amp; open
+            {{ pendingDiscardAction === 'close' ? 'Discard & close' : 'Discard & open' }}
           </AlertDialogAction>
         </div>
       </AlertDialogContent>

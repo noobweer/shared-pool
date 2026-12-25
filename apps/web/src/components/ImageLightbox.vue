@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import type { Item } from '@shared-pool/api-client'
-import { useEventListener } from '@vueuse/core'
+import { useEventListener, usePreferredReducedMotion } from '@vueuse/core'
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { computed, ref, watch } from 'vue'
+import { normalizeWheelDelta } from '@/components/canvas/canvasMath'
 import IconButton from '@/components/ui/IconButton.vue'
 import {
   pinchDistance,
+  pinchMidpoint,
   safeReleasePointerCapture,
   safeSetPointerCapture,
 } from '@/composables/usePinchZoom'
@@ -33,10 +35,12 @@ const isOpen = computed({
   },
 })
 
+const preferredReducedMotion = usePreferredReducedMotion()
 const zoom = ref(1)
 const panX = ref(0)
 const panY = ref(0)
 const dragging = ref(false)
+const pinching = ref(false)
 const imgFailed = ref(false)
 let activePointerId: number | null = null
 let startX = 0
@@ -45,6 +49,7 @@ let originX = 0
 let originY = 0
 const touchPoints = new Map<number, { x: number; y: number }>()
 let pinchPrevDist = 0
+let pinchPrevMid = { x: 0, y: 0 }
 
 watch(
   () => props.item,
@@ -53,10 +58,12 @@ watch(
     panX.value = 0
     panY.value = 0
     dragging.value = false
+    pinching.value = false
     imgFailed.value = false
     activePointerId = null
     touchPoints.clear()
     pinchPrevDist = 0
+    pinchPrevMid = { x: 0, y: 0 }
   },
 )
 
@@ -97,7 +104,12 @@ function toggleDoubleClick() {
 
 function onWheel(e: WheelEvent) {
   e.preventDefault()
-  zoomBy(e.deltaY < 0 ? 0.25 : -0.25)
+  const dy = normalizeWheelDelta(e.deltaY, e.deltaMode)
+  if (dy === 0) return
+  zoom.value = clampZoom(Number((zoom.value * Math.exp(-dy * 0.004)).toFixed(3)))
+  const clamped = clampPan(panX.value, panY.value, zoom.value)
+  panX.value = clamped.x
+  panY.value = clamped.y
 }
 
 function onPointerDown(e: PointerEvent) {
@@ -105,12 +117,16 @@ function onPointerDown(e: PointerEvent) {
     touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (touchPoints.size === 2) {
       dragging.value = false
+      pinching.value = true
       if (activePointerId !== null) {
         safeReleasePointerCapture(e.currentTarget as HTMLElement, activePointerId)
         activePointerId = null
       }
       const pts = Array.from(touchPoints.values())
-      pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+      if (pts.length === 2 && pts[0] && pts[1]) {
+        pinchPrevDist = pinchDistance(pts[0], pts[1])
+        pinchPrevMid = pinchMidpoint(pts[0], pts[1])
+      }
       return
     }
     if (touchPoints.size > 2) {
@@ -133,14 +149,25 @@ function onPointerMove(e: PointerEvent) {
     touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (touchPoints.size === 2) {
       const pts = Array.from(touchPoints.values())
-      const dist = pinchDistance(pts[0]!, pts[1]!)
-      if (pinchPrevDist > 10 && dist > 10) {
-        zoom.value = clampZoom(Number((zoom.value * (dist / pinchPrevDist)).toFixed(3)))
-        const clamped = clampPan(panX.value, panY.value, zoom.value)
-        panX.value = clamped.x
-        panY.value = clamped.y
+      if (pts.length === 2 && pts[0] && pts[1]) {
+        const dist = pinchDistance(pts[0], pts[1])
+        const mid = pinchMidpoint(pts[0], pts[1])
+        if (pinchPrevDist > 10 && dist > 10) {
+          const prevZoom = zoom.value
+          const nextZoom = clampZoom(Number((prevZoom * (dist / pinchPrevDist)).toFixed(3)))
+          const ratio = nextZoom / prevZoom
+          const cx = window.innerWidth / 2
+          const cy = window.innerHeight / 2
+          const nextPanX = mid.x - cx - (pinchPrevMid.x - cx - panX.value) * ratio
+          const nextPanY = mid.y - cy - (pinchPrevMid.y - cy - panY.value) * ratio
+          zoom.value = nextZoom
+          const clamped = clampPan(nextPanX, nextPanY, nextZoom)
+          panX.value = clamped.x
+          panY.value = clamped.y
+        }
+        pinchPrevDist = dist
+        pinchPrevMid = mid
       }
-      pinchPrevDist = dist
       return
     }
   }
@@ -159,20 +186,32 @@ function endPointer(e: PointerEvent) {
     touchPoints.delete(e.pointerId)
     if (touchPoints.size === 2) {
       const pts = Array.from(touchPoints.values())
-      pinchPrevDist = pinchDistance(pts[0]!, pts[1]!)
+      if (pts.length === 2 && pts[0] && pts[1]) {
+        pinching.value = true
+        pinchPrevDist = pinchDistance(pts[0], pts[1])
+        pinchPrevMid = pinchMidpoint(pts[0], pts[1])
+      } else {
+        pinching.value = false
+        pinchPrevDist = 0
+      }
       return
     }
     if (touchPoints.size < 2) {
+      pinching.value = false
       pinchPrevDist = 0
     }
     if (touchPoints.size === 1 && zoom.value > 1) {
-      const [remId, remPt] = Array.from(touchPoints.entries())[0]!
-      activePointerId = remId
-      dragging.value = true
-      startX = remPt.x
-      startY = remPt.y
-      originX = panX.value
-      originY = panY.value
+      const remaining = Array.from(touchPoints.entries())[0]
+      if (remaining) {
+        const [remId, remPt] = remaining
+        activePointerId = remId
+        dragging.value = true
+        startX = remPt.x
+        startY = remPt.y
+        originX = panX.value
+        originY = panY.value
+        safeSetPointerCapture(e.currentTarget as HTMLElement, remId)
+      }
       return
     }
   }
@@ -180,6 +219,12 @@ function endPointer(e: PointerEvent) {
   dragging.value = false
   activePointerId = null
   safeReleasePointerCapture(e.currentTarget as HTMLElement, e.pointerId)
+}
+
+function onLostPointerCapture(e: PointerEvent) {
+  if (e.pointerId !== activePointerId) return
+  dragging.value = false
+  activePointerId = null
 }
 
 useEventListener(
@@ -258,7 +303,7 @@ useEventListener(
         </div>
 
         <div
-          class="pointer-events-auto fixed top-[max(16px,env(safe-area-inset-top))] right-4 z-10"
+          class="pointer-events-auto fixed top-[max(16px,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-10"
           @pointerdown.stop
         >
           <IconButton
@@ -281,13 +326,16 @@ useEventListener(
           <img
             v-else
             :src="resolveMediaUrl(item.media_url || item.thumb_url)"
-            :alt="item.title"
+            :alt="item.title || 'Image preview'"
             draggable="false"
             class="max-h-[90dvh] max-w-[92vw] touch-none select-none object-contain"
             :class="zoom > 1 ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'"
             :style="{
               transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`,
-              transition: dragging ? 'none' : 'transform 160ms var(--ease-out)',
+              transition:
+                dragging || pinching || preferredReducedMotion === 'reduce'
+                  ? 'none'
+                  : 'transform 160ms var(--ease-out)',
             }"
             @error="imgFailed = true"
             @dblclick="toggleDoubleClick"
@@ -295,7 +343,7 @@ useEventListener(
             @pointermove="onPointerMove"
             @pointerup="endPointer"
             @pointercancel="endPointer"
-            @lostpointercapture="endPointer"
+            @lostpointercapture="onLostPointerCapture"
           />
         </div>
       </DialogContent>

@@ -79,7 +79,7 @@ LEFT JOIN space_members sm ON sm.space_id = s.id AND sm.user_id = sqlc.arg('user
 WHERE (s.owner_id = sqlc.arg('user_id') OR sm.user_id = sqlc.arg('user_id'))
   AND (sqlc.narg('space_id')::uuid IS NULL OR i.space_id = sqlc.narg('space_id'))
   AND (sqlc.narg('kind')::text IS NULL OR i.kind = sqlc.narg('kind'))
-  AND (sqlc.narg('tag')::text IS NULL OR sqlc.narg('tag')::text = ANY(i.tags))
+  AND (cardinality(sqlc.arg('tags')::text[]) = 0 OR i.tags @> sqlc.arg('tags')::text[])
   AND i.embedding_status = 'done'
   AND i.embedding IS NOT NULL
   AND i.embedding_model = sqlc.arg('embedding_model')::text

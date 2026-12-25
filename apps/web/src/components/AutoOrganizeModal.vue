@@ -27,6 +27,13 @@ const loadError = ref(false)
 const applying = ref(false)
 const plan = ref<AutoOrganizePlan | null>(null)
 const hasUnplaced = computed(() => props.items.some((i) => !i.canvas_placed))
+const planModeLabel = computed(() => {
+  const m = plan.value?.mode ?? ''
+  if (m === 'gemini') return 'Gemini AI'
+  if (m === 'embeddings') return 'Embeddings'
+  if (m === 'heuristic') return 'Heuristic'
+  return m
+})
 let planSeq = 0
 
 async function generatePlan() {
@@ -256,6 +263,18 @@ async function applyPlan() {
           </div>
 
           <div v-else-if="plan && (plan.sections?.length ?? 0) > 0" class="space-y-2.5">
+            <div v-if="planModeLabel" class="flex items-center justify-end">
+              <span
+                class="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium"
+                :class="
+                  plan.mode === 'gemini' || plan.mode === 'embeddings'
+                    ? 'bg-[var(--accent-tint)] text-[var(--focus-ring)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--fg-secondary)]'
+                "
+              >
+                {{ planModeLabel }}
+              </span>
+            </div>
             <div
               v-for="(sec, idx) in plan.sections ?? []"
               :key="sec.existing_id || `${idx}-${sec.title}`"

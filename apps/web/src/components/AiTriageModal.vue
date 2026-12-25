@@ -22,9 +22,16 @@ const emit = defineEmits<{
 const loading = ref(false)
 const loadError = ref(false)
 const applying = ref(false)
+const mode = ref('')
 const suggestions = ref<TriageSuggestion[]>([])
 const overrides = reactive<Record<string, string>>({})
 let triageSeq = 0
+
+const modeLabel = computed(() => {
+  if (mode.value === 'gemini') return 'Gemini AI'
+  if (mode.value === 'heuristic') return 'Heuristic'
+  return mode.value
+})
 
 const destinationSpaces = computed(() => props.spaces.filter((s) => !s.is_inbox))
 
@@ -32,6 +39,7 @@ async function loadTriage() {
   const seq = ++triageSeq
   loading.value = true
   loadError.value = false
+  mode.value = ''
   suggestions.value = []
   Object.keys(overrides).forEach((k) => delete overrides[k])
   try {
@@ -42,6 +50,7 @@ async function loadTriage() {
       toast.error('Failed to analyze Inbox')
       return
     }
+    mode.value = data.mode ?? ''
     suggestions.value = data.suggestions ?? []
     for (const s of suggestions.value) {
       overrides[s.item_id] = s.target_space_id
@@ -149,9 +158,23 @@ async function applyAll() {
         </div>
 
         <div class="flex-1 space-y-3 overflow-y-auto overscroll-contain p-5">
-          <p v-if="suggestions.length > 0" class="text-[12.5px] text-[var(--fg-secondary)]">
-            Review proposed destinations before moving.
-          </p>
+          <div
+            v-if="suggestions.length > 0"
+            class="flex items-center justify-between gap-2 text-[12.5px] text-[var(--fg-secondary)]"
+          >
+            <span>Review proposed destinations before moving.</span>
+            <span
+              v-if="modeLabel"
+              class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium"
+              :class="
+                mode === 'gemini'
+                  ? 'bg-[var(--accent-tint)] text-[var(--focus-ring)]'
+                  : 'bg-[var(--bg-subtle)] text-[var(--fg-secondary)]'
+              "
+            >
+              {{ modeLabel }}
+            </span>
+          </div>
 
           <div v-if="loading" class="space-y-2.5 py-6">
             <div class="h-14 animate-pulse rounded-xl bg-[var(--bg-subtle)]" />

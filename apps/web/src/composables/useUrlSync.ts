@@ -1,12 +1,12 @@
 import type { Space } from '@shared-pool/api-client'
 import { type Ref, nextTick, onScopeDispose, watch } from 'vue'
-import type { ItemKindFilter, ViewMode } from '@/stores/app'
+import { normalizeFilterTags, type ItemKindFilter, type ViewMode } from '@/stores/app'
 
 interface UrlSyncStore {
   activeSpaceId: string
   viewMode: ViewMode
   activeKind: ItemKindFilter
-  activeTag: string | null
+  activeTags: string[]
   searchQuery: string
   selectSpace: (id: string) => void
   setViewMode: (mode: ViewMode) => void
@@ -36,6 +36,7 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
     if (typeof window === 'undefined') return
     const seq = ++applySeq
     applyingFromUrl = true
+    let stripInvalidSpace = false
     const params = new URLSearchParams(window.location.search)
     const spaceParam = params.get('space')
     if (spaceParam) {
@@ -45,6 +46,9 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
         const match = spaces.value.find((s) => s.id === spaceParam || s.short_id === spaceParam)
         if (match) {
           store.selectSpace(match.id)
+        } else {
+          store.selectSpace('all')
+          stripInvalidSpace = true
         }
       }
     } else {
@@ -58,7 +62,7 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
     }
     const kindParam = params.get('kind') as ItemKindFilter | null
     store.activeKind = kindParam && VALID_KINDS.has(kindParam) ? kindParam : 'all'
-    store.activeTag = params.get('tag') || null
+    store.activeTags = normalizeFilterTags(params.getAll('tag'))
     store.searchQuery = params.get('q') || ''
 
     const itemParam = params.get('item')?.trim()
@@ -69,6 +73,9 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
     void nextTick(() => {
       if (seq === applySeq) {
         applyingFromUrl = false
+        if (stripInvalidSpace) {
+          syncToUrl(false)
+        }
       }
     })
   }
@@ -83,17 +90,23 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
     } else {
       params.delete('space')
     }
-    if (store.viewMode === 'canvas' && store.activeSpaceId !== 'all') {
+    const isCanvas = store.viewMode === 'canvas' && store.activeSpaceId !== 'all'
+    if (isCanvas) {
       params.set('view', 'canvas')
+      params.delete('kind')
+      params.delete('tag')
+      params.delete('q')
     } else {
       params.delete('view')
+      if (store.activeKind !== 'all') params.set('kind', store.activeKind)
+      else params.delete('kind')
+      params.delete('tag')
+      for (const tag of store.activeTags) {
+        params.append('tag', tag)
+      }
+      if (store.searchQuery.trim()) params.set('q', store.searchQuery.trim())
+      else params.delete('q')
     }
-    if (store.activeKind !== 'all') params.set('kind', store.activeKind)
-    else params.delete('kind')
-    if (store.activeTag) params.set('tag', store.activeTag)
-    else params.delete('tag')
-    if (store.searchQuery.trim()) params.set('q', store.searchQuery.trim())
-    else params.delete('q')
 
     // Compare canonical query strings so percent-encoding differences don't create duplicate entries.
     if (params.toString() === currentParams.toString()) return
@@ -140,7 +153,7 @@ export function useUrlSync(store: UrlSyncStore, spaces: Ref<Space[]>, enabled: R
   )
 
   watch(
-    () => [store.activeKind, store.activeTag, store.searchQuery] as const,
+    () => [store.activeKind, store.activeTags.join('\u0000'), store.searchQuery] as const,
     () => syncToUrl(false),
   )
 

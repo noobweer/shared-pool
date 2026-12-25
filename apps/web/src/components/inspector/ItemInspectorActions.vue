@@ -13,6 +13,7 @@ defineProps<{
   item: Item
   copied: boolean
   reEnriching: boolean
+  aiConfigured?: boolean
   mobile?: boolean
 }>()
 
@@ -79,18 +80,29 @@ const emit = defineEmits<{
       >
         <SolarFullScreenLinear aria-hidden="true" class="size-[18px]" />
       </IconButton>
-      <IconButton
-        label="Re-run AI tagging"
-        :size="mobile ? 'md' : 'sm'"
-        :disabled="reEnriching"
-        @click="emit('reEnrich')"
+      <span
+        class="inline-flex"
+        :title="
+          aiConfigured === false ? 'AI not configured — add Gemini key in Settings' : undefined
+        "
       >
-        <SolarStarsMinimalisticLinear
-          aria-hidden="true"
-          class="size-[18px]"
-          :class="reEnriching && 'animate-pulse opacity-60'"
-        />
-      </IconButton>
+        <IconButton
+          :label="
+            aiConfigured === false
+              ? 'AI not configured — add Gemini key in Settings'
+              : 'Re-run AI tagging'
+          "
+          :size="mobile ? 'md' : 'sm'"
+          :disabled="reEnriching || aiConfigured === false"
+          @click="emit('reEnrich')"
+        >
+          <SolarStarsMinimalisticLinear
+            aria-hidden="true"
+            class="size-[18px]"
+            :class="reEnriching && 'animate-pulse opacity-60'"
+          />
+        </IconButton>
+      </span>
       <IconButton
         :label="mobile ? 'Close' : 'Close inspector'"
         :shortcut="mobile ? undefined : 'Esc'"

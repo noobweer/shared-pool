@@ -35,7 +35,7 @@ watch(
   <aside
     v-if="items.length > 0"
     aria-label="Unplaced references"
-    class="fixed top-[calc(max(12px,env(safe-area-inset-top))+56px)] right-[max(12px,env(safe-area-inset-right))] z-[var(--z-chrome)] sm:right-6"
+    class="fixed top-[calc(max(12px,env(safe-area-inset-top))+56px)] right-[max(12px,env(safe-area-inset-right))] z-[var(--z-chrome)] select-text sm:right-[max(1.5rem,env(safe-area-inset-right))]"
   >
     <div v-if="!open" class="sp-pill rounded-full p-1">
       <button

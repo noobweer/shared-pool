@@ -364,7 +364,7 @@ const dotOffsetY = computed(
   <div
     ref="viewportRef"
     data-canvas-bg="true"
-    class="relative h-dvh w-full touch-none overflow-hidden overscroll-none select-none"
+    class="relative h-dvh w-full touch-none overflow-hidden overscroll-none"
     :class="
       cam.isPanning.value
         ? 'cursor-grabbing'
@@ -378,7 +378,7 @@ const dotOffsetY = computed(
     @pointermove="cam.onViewportPointerMove"
     @pointerup="cam.onViewportPointerEnd"
     @pointercancel="cam.onViewportPointerEnd"
-    @lostpointercapture="cam.onViewportPointerEnd"
+    @lostpointercapture="cam.onViewportLostPointerCapture"
   >
     <!-- Compositor-friendly dot grid layer (pans via transform instead of background repaint) -->
     <div
@@ -398,7 +398,7 @@ const dotOffsetY = computed(
     <!-- Transformed Infinite World Layer -->
     <div
       data-canvas-bg="true"
-      class="absolute top-0 left-0 origin-top-left will-change-transform"
+      class="absolute top-0 left-0 origin-top-left select-none will-change-transform"
       :style="{
         transform: `translate3d(${cam.camX.value}px, ${cam.camY.value}px, 0) scale(${cam.zoom.value})`,
       }"
@@ -437,12 +437,14 @@ const dotOffsetY = computed(
 
     <div
       v-if="placedItems.length === 0 && sections.length === 0"
-      class="pointer-events-none fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center"
+      class="pointer-events-none fixed top-1/2 left-1/2 w-[min(20rem,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 text-center"
     >
-      <p class="text-[14px] font-medium text-[var(--fg-secondary)]">
+      <p
+        class="break-words [overflow-wrap:anywhere] text-[14px] font-medium text-[var(--fg-secondary)]"
+      >
         {{ spaceName }} canvas is clear
       </p>
-      <p class="mt-1 text-[12.5px] text-[var(--fg-muted)]">
+      <p class="mt-1 text-[12.5px] text-[var(--fg-muted)] text-pretty">
         Place items from the Unplaced tray, create a Section, or run AI Auto-organize.
       </p>
     </div>
@@ -468,6 +470,7 @@ const dotOffsetY = computed(
       :minimap-open="minimapOpen"
       @zoom-out="cam.zoomByCenter(0.8)"
       @zoom-in="cam.zoomByCenter(1.25)"
+      @reset-zoom="cam.resetZoom()"
       @fit-all="cam.fitAll()"
       @create-section="createSectionAtCenter"
       @search-enter="focusFirstSearchMatch"
